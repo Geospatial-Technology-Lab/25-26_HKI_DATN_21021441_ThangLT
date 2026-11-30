@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -36,15 +37,15 @@ def export_unet_to_onnx(model: LightweightResUNet, in_channels: int, onnx_path: 
     model_cpu = model.eval().cpu()
     dummy = torch.randn(1, in_channels, patch_size, patch_size, dtype=torch.float32)
     onnx_path.parent.mkdir(parents=True, exist_ok=True)
-    torch.onnx.export(
-        model_cpu,
-        dummy,
-        str(onnx_path),
-        input_names=["features"],
-        output_names=["logits"],
-        dynamic_axes={"features": {0: "batch", 2: "height", 3: "width"}, "logits": {0: "batch", 2: "height", 3: "width"}},
-        opset_version=17,
-    )
+    export_kwargs = {
+        "input_names": ["features"],
+        "output_names": ["logits"],
+        "dynamic_axes": {"features": {0: "batch", 2: "height", 3: "width"}, "logits": {0: "batch", 2: "height", 3: "width"}},
+        "opset_version": 17,
+    }
+    if "dynamo" in inspect.signature(torch.onnx.export).parameters:
+        export_kwargs["dynamo"] = False
+    torch.onnx.export(model_cpu, dummy, str(onnx_path), **export_kwargs)
 
 
 def train_segmentation_model(

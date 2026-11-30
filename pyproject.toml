@@ -26,6 +26,7 @@ dependencies = [
     "shap>=0.44",
     "optuna>=3.5",
     "onnx>=1.15",
+    "onnxscript>=0.1.0",
     "onnxruntime>=1.17",
     "matplotlib>=3.8",
     "seaborn>=0.13",

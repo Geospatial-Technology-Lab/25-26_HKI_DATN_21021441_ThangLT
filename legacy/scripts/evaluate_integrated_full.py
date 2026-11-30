@@ -122,8 +122,17 @@ def create_prediction_map_cnn(agent, thermal_data, weather_patches, landcover_da
         else:
             weather_padded[name] = np.zeros_like(thermal_padded)
     
-    # Get network
-    network = agent.network if hasattr(agent, 'network') else agent.local_network
+    # Get underlying network across A3C/A2C/PPO/VPG/DQN/SAC/DDPG
+    if hasattr(agent, 'local_network'):
+        network = agent.local_network
+    elif hasattr(agent, 'network'):
+        network = agent.network
+    elif hasattr(agent, 'q_network'):
+        network = agent.q_network
+    elif hasattr(agent, 'policy'):
+        network = agent.policy
+    else:
+        network = agent.actor
     network.eval()
     
     # Batch processing
@@ -153,8 +162,14 @@ def create_prediction_map_cnn(agent, thermal_data, weather_patches, landcover_da
             if torch.isnan(batch_tensor).any():
                 batch_tensor = torch.nan_to_num(batch_tensor, nan=0.0)
             
-            # Get action probabilities
-            policy, values = network(batch_tensor)
+            # Get action probabilities uniformly across AC / DQN / SAC / DDPG
+            out = network(batch_tensor)
+            if isinstance(out, tuple):
+                policy = out[0]
+            elif hasattr(agent, 'q_network'):
+                policy = torch.softmax(out, dim=-1)
+            else:
+                policy = out
             
             # Fire prediction is action 5
             fire_probs = policy[:, 5].cpu().numpy()

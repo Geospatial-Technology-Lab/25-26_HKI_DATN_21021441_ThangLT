@@ -63,9 +63,9 @@ class CNNCropThermalEnv(gym.Env):
         self.proximity_reward_scale = 2.0
         self.discovery_bonus = 1.0
         
-        # Lower thresholds for fire detection (more fire pixels to learn from)
-        self.high_temp_threshold = 0.7         # Was 0.95 - too strict!
-        self.medium_temp_threshold = 0.5       # Was 0.85
+        # Use constructor-provided temperature thresholds (was previously hardcoded)
+        self.high_temp_threshold = high_temp_threshold
+        self.medium_temp_threshold = medium_temp_threshold
         self.height, self.width = thermal_data.shape
         
         # Action space: 6 actions (U, D, L, R, Stay, Predict)

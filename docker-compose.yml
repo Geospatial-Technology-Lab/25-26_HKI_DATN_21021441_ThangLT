@@ -1,0 +1,24 @@
+services:
+  api:
+    build: .
+    container_name: wildfire-api
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./database:/app/database
+      - ./outputs:/app/outputs
+    command: uvicorn api.main:app --host 0.0.0.0 --port 8000
+
+  dashboard:
+    build: .
+    container_name: wildfire-dashboard
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./data:/app/data
+      - ./database:/app/database
+      - ./outputs:/app/outputs
+    depends_on:
+      - api
+    command: streamlit run app/dashboard.py --server.port 8501 --server.address 0.0.0.0

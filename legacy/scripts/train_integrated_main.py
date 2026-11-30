@@ -147,6 +147,8 @@ def create_cnn_env_factory(patch_list, obs_patch_size=11):
             weather_patches=patch['weather_patches'],
             landcover_data=patch['landcover_data'],
             max_steps=max_steps,
+            high_temp_threshold=0.7,
+            medium_temp_threshold=0.5,
             patch_size=obs_patch_size,
             verbose=False
         )

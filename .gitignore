@@ -68,3 +68,8 @@ Thumbs.db
 
 # Cache
 .cache/
+
+# v2 Platform outputs & exported models
+outputs/
+runs/
+*.onnx

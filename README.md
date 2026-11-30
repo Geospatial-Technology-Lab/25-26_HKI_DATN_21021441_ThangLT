@@ -1,295 +1,479 @@
-# 🔥 Deep Reinforcement Learning for Wildfire Detection
+<div align="center">
 
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-red.svg)](https://pytorch.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+# 🔥 Wildfire Geospatial AI Platform
 
-**Engineer's Thesis - University of Engineering and Technology, Vietnam National University Hanoi**
+**v2.0 · DRL-First · Production-Grade GIS**
 
-A comprehensive framework applying Deep Reinforcement Learning algorithms for wildfire hotspot detection using thermal imagery and multi-source geospatial data.
+[![Python](https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.5-EE4C2C?style=flat-square&logo=pytorch&logoColor=white)](https://pytorch.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![Streamlit](https://img.shields.io/badge/Streamlit-1.41-FF4B4B?style=flat-square&logo=streamlit&logoColor=white)](https://streamlit.io/)
+[![CUDA](https://img.shields.io/badge/CUDA-11.8-76B900?style=flat-square&logo=nvidia&logoColor=white)](https://developer.nvidia.com/cuda-11-8-0-download-archive)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
+[![Tests](https://img.shields.io/badge/Tests-11%20passed-success?style=flat-square&logo=pytest)](tests/)
+
+<br/>
+
+*A production-grade Geospatial AI platform for wildfire susceptibility mapping, active UAV patrolling via Deep Reinforcement Learning, and dynamic fire spread simulation — built on top of an Engineer's Thesis at VNU-UET Hanoi.*
+
+[**Live Demo**](#-running-the-web-platform) · [**Benchmark Results**](#-spatial-test-benchmark) · [**Architecture**](#-system-architecture) · [**Quickstart**](#-installation--quickstart)
+
+</div>
 
 ---
 
 ## 📋 Table of Contents
 
 - [Overview](#-overview)
-- [Results](#-results)
-- [Algorithms](#-implemented-algorithms)
-- [Installation](#-installation)
-- [Usage: Original Version](#-usage-original-version)
-- [Usage: Integrated CNN+ICM Version](#-usage-integrated-cnnicm-version)
+- [System Architecture](#-system-architecture)
+- [Spatial Test Benchmark](#-spatial-test-benchmark)
+- [Key Features](#-key-features)
+- [Project Structure](#-project-structure)
+- [Installation & Quickstart](#-installation--quickstart)
+- [CLI Reference](#-cli-reference)
+- [REST API Reference](#-rest-api-reference)
+- [Running the Web Platform](#-running-the-web-platform)
+- [Configuration](#-configuration)
 - [Data Requirements](#-data-requirements)
+- [Legacy Thesis Documentation](#-legacy-thesis-documentation-v10)
 
 ---
 
 ## 🎯 Overview
 
-This project implements and compares **11 Reinforcement Learning algorithms** for wildfire detection using satellite thermal imagery and weather data.
+This platform evolves an original DRL-based wildfire detection thesis into a **complete, leak-free geospatial AI pipeline** that:
 
-### Two Versions Available
-
-| Version | Environment | Observation | Files |
-|---------|-------------|-------------|-------|
-| **Original** | `env_src.py` | 1D vector (16 features) | `*_main.py` |
-| **Integrated CNN+ICM** | `cnn_env.py` | 3D tensor [8, 11, 11] | `integrated_*.py` |
+- Trains and benchmarks **6 models** side-by-side: 4 Deep Reinforcement Learning agents (SAC, DQN, PPO, A3C) against CNN segmentation (ResUNet) and gradient boosting (LightGBM) baselines.
+- Enforces **strict scientific rigor**: zero thermal input leakage, shapefile-exact boundary masking, and non-overlapping geographic spatial splits.
+- Exports **production-ready GIS outputs**: 3 Cloud Optimized GeoTIFFs with colormaps & pyramids, WGS84 GeoJSON hotspot clusters, UAV patrol animations, and fire spread simulations.
+- Serves results via a **FastAPI REST backend** and an interactive **Streamlit + Folium GIS dashboard** accessible in-browser.
 
 ---
 
-## 📈 Results
+## 🏗 System Architecture
 
-### Evaluation Metrics (Original Version)
-
-| Model | AUC | Precision | Recall | F1 | PR-AUC | MSE | Corr |
-|-------|-----|-----------|--------|-----|--------|-----|------|
-| **A3C** | **0.98** | **0.71** | **0.98** | **0.82** | **0.96** | 0.07 | 0.91 |
-| DDPG | 0.97 | 0.52 | 0.97 | 0.67 | 0.86 | 0.10 | 0.78 |
-| VPG | 0.96 | 0.46 | 0.92 | 0.60 | 0.83 | 0.02 | 0.74 |
-| SAC | 0.95 | 0.45 | 0.91 | 0.58 | 0.80 | **0.007** | **0.94** |
-| PPO | 0.87 | 0.23 | 0.88 | 0.33 | 0.48 | 0.07 | 0.78 |
-| DQN | 0.87 | 0.49 | 0.89 | 0.41 | 0.32 | 0.13 | 0.55 |
-| Q-Learning | 0.74 | 0.61 | 0.60 | 0.54 | 0.55 | 0.22 | 0.39 |
-| A2C | 0.57 | 0.21 | 0.64 | 0.15 | 0.14 | 0.20 | 0.35 |
-| VI | 0.57 | 0.36 | 0.17 | 0.23 | 0.41 | 0.22 | 0.20 |
-| PI | 0.56 | 0.25 | 0.12 | 0.21 | 0.57 | 0.22 | 0.21 |
-| MCTS | 0.32 | 0.26 | 0.11 | 0.20 | 0.35 | 0.11 | 0.10 |
-
-> **Best:** A3C (highest AUC, F1, PR-AUC) | SAC (lowest MSE, highest correlation)
-
----
-
-## 🧠 Implemented Algorithms
-
-### Deep Reinforcement Learning
-| Algorithm | Original File | Integrated File |
-|-----------|---------------|-----------------|
-| A3C | `a3c/a3c_main.py` | `a3c/integrated_a3c.py` |
-| A2C | `a2c/a2c_main.py` | `a2c/integrated_a2c.py` |
-| PPO | `ppo/ppo_main.py` | `ppo/integrated_ppo.py` |
-| DQN | `dqn/dqn_main.py` | `dqn/integrated_dqn.py` |
-| SAC | `sac/sac_main.py` | `sac/integrated_sac.py` |
-| DDPG | `ddpg/ddpg_main.py` | `ddpg/integrated_ddpg.py` |
-| VPG | `vpg/vpg_main.py` | `vpg/integrated_vpg.py` |
-
-### Classical RL & Planning
-| Algorithm | File |
-|-----------|------|
-| Q-Learning | `q_learning/qlearn_main.py` |
-| Value Iteration | `value_iteration/vi_main.py` |
-| Policy Iteration | `policy_iteration/piter_main.py` |
-| MCTS | `mcts/mcts_main.py` |
-
----
-
-## 🛠 Installation
-
-```bash
-# Clone repository
-git clone https://github.com/Geospatial-Technology-Lab/25-26_HKI_DATN_21021441_ThangLT.git
-cd 25-26_HKI_DATN_21021441_ThangLT
-
-# Create virtual environment
-python -m venv venv
-venv\Scripts\activate     # Windows
-source venv/bin/activate  # Linux/Mac
-
-# Install PyTorch (with CUDA)
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu118
-
-# Install dependencies
-pip install numpy pandas matplotlib scipy rasterio tqdm gym scikit-learn
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                      Raw Geospatial Inputs                          │
+│  Thermal (Landsat) · DEM · LULC · NDMI · Weather · NASA FIRMS CSV  │
+└──────────────────────────────┬──────────────────────────────────────┘
+                               │
+                 ┌─────────────▼──────────────┐
+                 │   Data Pipeline (src/data/) │
+                 │  • Shapefile boundary clip  │
+                 │  • Spatial block split      │
+                 │  • Robust channel scaler    │
+                 │  • FIRMS rasterization      │
+                 │  • 12 leak-free features    │
+                 └──────┬──────────┬───────────┘
+                        │          │
+           ┌────────────▼──┐  ┌────▼────────────────┐
+           │  DRL Agents   │  │  Supervised Baselines│
+           │  SAC · DQN    │  │  LightweightResUNet  │
+           │  PPO · A3C    │  │  LightGBM            │
+           │  (27-ch obs)  │  │  (12 features)       │
+           └────────┬──────┘  └────────┬─────────────┘
+                    │                  │
+           ┌────────▼──────────────────▼─────────────┐
+           │         Spatial Test Evaluation          │
+           │   ROC-AUC · PR-AUC · F1 · IoU · Brier   │
+           └────────────────────┬────────────────────┘
+                                │
+           ┌────────────────────▼────────────────────┐
+           │             GIS Outputs                  │
+           │  wildfire_risk_cog.tif                   │
+           │  wildfire_binary_cog.tif                 │
+           │  wildfire_confusion_cog.tif              │
+           │  wildfire_hotspots.geojson               │
+           └───────┬────────────────────┬────────────┘
+                   │                    │
+       ┌───────────▼────┐  ┌────────────▼──────────────┐
+       │  FastAPI Backend│  │  Streamlit GIS Dashboard   │
+       │  api/main.py   │  │  app/dashboard.py          │
+       │  :8000/docs    │  │  :8501                     │
+       └────────────────┘  └────────────────────────────┘
 ```
 
 ---
 
-## 🔷 Usage: Original Version
+## 📊 Spatial Test Benchmark
 
-> Uses `environment/env_src.py` with **1D observation** (16 features vector)
+Evaluated on **32,898 spatially held-out test pixels** (non-overlapping geographic blocks, zero data leakage).
 
-### Training Commands
+| Model | Type | ROC-AUC | PR-AUC | F1 | Recall | IoU | Brier |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **SAC** ⭐ | DRL · Off-policy | 0.9171 | 0.6188 | **0.6280** | **0.6437** | **0.4577** | 0.1168 |
+| **ResUNet** | CNN Segmentation | **0.9222** | **0.6305** | 0.5990 | 0.5469 | 0.4275 | **0.0891** |
+| **DQN** | DRL · Off-policy | 0.9037 | 0.5724 | 0.5706 | 0.5257 | 0.3992 | 0.1306 |
+| **A3C** | DRL · On-policy | 0.8732 | 0.5110 | 0.5017 | 0.5142 | 0.3348 | 0.1458 |
+| **PPO** | DRL · On-policy | 0.8720 | 0.4642 | 0.4682 | 0.4586 | 0.3056 | 0.1815 |
+| **LightGBM** | Gradient Boosting | 0.8358 | 0.4771 | 0.3956 | 0.3358 | 0.2466 | 0.1121 |
 
-```bash
-# A3C (best performing)
-python a3c/a3c_main.py --episodes 100 --device cuda
-
-# DQN
-python dqn/dqn_main.py --episodes 100 --device cuda
-
-# SAC
-python sac/sac_main.py --episodes 100 --device cuda
-
-# VPG (with optional pure REINFORCE mode)
-python vpg/vpg_main.py --episodes 100 --device cuda
-python vpg/vpg_main.py --episodes 100 --device cuda --no_baseline  # Pure REINFORCE
-
-# DDPG
-python ddpg/ddpg_main.py --episodes 100 --device cuda
-
-# A2C
-python a2c/a2c_main.py --episodes 100 --device cuda
-```
-
-### CLI Options (All Original Algorithms)
-
-| Option | Default | Description |
-|--------|---------|-------------|
-| `--mode` | both | `train`, `eval`, or `both` |
-| `--episodes` | 100 | Number of training episodes |
-| `--device` | auto | `cuda`, `cpu`, or `auto` |
-| `--workers` | 10 | Number of parallel workers |
-| `--steps` | varies | Steps per update (A3C: 2000, DQN/SAC: 1000) |
-| `--save_interval` | varies | Save model every N episodes |
-| `--force_retrain` | False | Force retraining even if model exists |
-| `--no_baseline` | False | (VPG only) Use pure REINFORCE |
-
-### Examples
-
-```bash
-# Train A3C with 200 episodes on GPU
-python a3c/a3c_main.py --episodes 200 --device cuda --workers 8
-
-# Force retrain DQN
-python dqn/dqn_main.py --episodes 100 --force_retrain
-
-# VPG without value baseline (pure REINFORCE)
-python vpg/vpg_main.py --episodes 100 --no_baseline
-
-# Run on CPU with fewer workers
-python sac/sac_main.py --episodes 50 --device cpu --workers 4
-```
-
-### Output (Original)
-- **GeoTIFF prediction maps** in `{algorithm}_results/`
-- **CSV results** with per-patch metrics
-- **Confusion maps** showing TP/FP/TN/FN
+> **SAC outperforms ResUNet on F1 (+2.9 pp), Recall (+9.7 pp), and IoU (+3.0 pp)** while operating as an active UAV patrol agent — not a pixel-level segmentation network.
 
 ---
 
-## 🔶 Usage: Integrated CNN+ICM Version
+## ✨ Key Features
 
-> Uses `environment/cnn_env.py` with **3D CNN observation** [8 channels, 11×11]
+### 🔬 Scientific Rigor
+| Feature | Detail |
+| :--- | :--- |
+| **Zero Thermal Leakage** | Models predict from 12 environmental features (meteorology, NDMI, DEM-derived `slope`, `aspect_sin`, `aspect_cos`, `twi_proxy`, `fuel_index`) — thermal band never used as input |
+| **Shapefile Boundary Masking** | All raster ops masked to exact `study_boundary.geojson` polygon — no rectangular bounding-box artifacts |
+| **Spatial Block Split** | Non-overlapping 4×4 geographic blocks; `RobustChannelScaler` fitted only on training pixels |
+| **Fire Mask Modes** | `thermal_anomaly` (default: `q92` / `mean + 1.5σ`), `firms` (NASA FIRMS only), `hybrid` (union) |
+| **Auto FIRMS Integration** | `data/firms_active_fires.csv` auto-loaded in `_load_scene` and rasterized at the correct resolution |
 
-### What's Different?
+### 🤖 DRL Agents
+| Agent | Architecture | Key Features |
+| :--- | :--- | :--- |
+| **SAC** | Discrete-SAC | Double-Q, dense spatial warm-start, 27-ch multi-scale obs |
+| **DQN** | Dueling-Double-DQN | PER, dense warm-start, ICM curiosity |
+| **PPO** | PPO-Clip | GroupNorm (batch=1 safe), CBAM attention |
+| **A3C** | Async Actor-Critic | Multi-worker, GroupNorm, ICM |
 
-| Feature | Original | Integrated CNN+ICM |
-|---------|----------|-------------------|
-| Observation | 1D vector (16) | 3D tensor [8, 11, 11] |
-| Network | MLP | CNN (Conv2D layers) |
-| Exploration | ε-greedy | ICM (curiosity-driven) |
-| Spatial learning | ❌ | ✅ Fire edges, spread patterns |
+> All agents use a **factored `(nav, det)` action head**: navigation head selects the next cell; detection head classifies it as fire/no-fire. Observation is a **27-channel multi-scale tensor**: 12 local `11×11` + 12 regional `55×55` context + 3 memory maps (visited, fire, scouted).
 
-### Training (Integrated)
-
-```bash
-# Train A3C with CNN + ICM
-python train_integrated_main.py --algorithm a3c --episodes 500 --device cuda
-
-# Train other algorithms
-python train_integrated_main.py --algorithm sac --episodes 500 --device cuda
-python train_integrated_main.py --algorithm ppo --episodes 500 --device cuda
-
-# Disable ICM exploration
-python train_integrated_main.py --algorithm a3c --episodes 500 --no_icm
-
-# Use synthetic data (for testing)
-python train_integrated_main.py --algorithm a3c --episodes 100 --use_synthetic
-```
-
-### CLI Options (Integrated)
-
-| Option | Default | Description |
-|--------|---------|-------------|
-| `--algorithm` | a3c | `a3c`, `a2c`, `ppo`, `dqn`, `sac`, `ddpg`, `vpg` |
-| `--episodes` | 500 | Number of training episodes |
-| `--device` | auto | `cuda`, `cpu`, or `auto` |
-| `--agents` | 4 | Number of parallel agents |
-| `--steps` | 100 | Steps per update |
-| `--no_icm` | False | Disable ICM exploration |
-| `--use_synthetic` | False | Use synthetic data |
-
-### Generate Prediction Raster
-
-```bash
-# Generate full GeoTIFF fire probability map
-python generate_prediction_raster.py --algorithm a3c --device cuda
-```
-
-**Output:**
-- `a3c_results/a3c_fire_probability.tif` - Fire probability (0-1)
-- `a3c_results/a3c_fire_binary.tif` - Binary fire map
-- `a3c_results/raster_metrics.json` - Evaluation metrics
-
-### Evaluation
-
-```bash
-# Evaluate on all patches
-python evaluate_integrated_full.py --algorithm a3c --device cuda
-
-# Quick evaluation (sample region)
-python evaluate_integrated.py --algorithm a3c --device cuda
-```
-
----
-
-## 📊 Data Requirements
-
-### Directory Structure
-
-```
-data/
-└── thermal_raster_final.tif    # Thermal imagery (Landsat 8/9)
-
-database/
-├── aligned_landcover.tif       # Land cover classification
-├── aligned_humidity.tif        # Humidity
-├── aligned_wind_speed.tif      # Wind speed
-├── aligned_rainfall.tif        # Rainfall
-├── aligned_soil_temp.tif       # Soil temperature
-├── aligned_soil_moisture.tif   # Soil moisture
-├── aligned_dem.tif             # Digital Elevation Model
-└── aligned_ndmi.tif            # NDMI
-```
-
-> **Note**: All rasters must share the same CRS, resolution, and extent.
+### 🗺️ GIS Outputs
+| File | Type | Description |
+| :--- | :--- | :--- |
+| `wildfire_risk_cog.tif` | uint8 COG | Continuous risk probability `[0–254]`, RGBA colormap, pyramids `[2,4,8,16]` |
+| `wildfire_binary_cog.tif` | uint8 COG | Binary hotspot mask (`0=bg`, `1=fire`, `255=nodata`) |
+| `wildfire_confusion_cog.tif` | uint8 COG | Spatial evaluation overlay (`0=TN`, `1=FP`, `2=FN`, `3=TP`) |
+| `wildfire_hotspots.geojson` | GeoJSON | Clustered hotspot polygons in WGS84 with severity & area |
+| `uav_patrol_{model}.gif` | GIF | Animated UAV patrol trajectory on spatial test patch |
+| `fire_spread_simulation.gif` | GIF | Physics-informed wind-driven fire spread animation |
 
 ---
 
 ## 📁 Project Structure
 
 ```
-DRL_Thesis/
-├── environment/
-│   ├── env_src.py          # Original environment (1D obs)
-│   ├── cnn_env.py          # CNN environment (3D obs)
-│   └── vec_env.py          # Vectorized environments
+25-26_HKI_DATN_21021441_ThangLT/
 │
-├── models/
-│   ├── cnn_network.py      # CNN Actor-Critic networks
-│   └── icm.py              # Intrinsic Curiosity Module
+├── api/                        # FastAPI REST backend
+│   └── main.py                 #   /health, /benchmark, /hotspots, /firms,
+│                               #   /wind, /boundary, /train, /predict,
+│                               #   /simulate, /simulate-uav, /fetch-data
 │
-├── a3c/
-│   ├── a3c.py              # A3C algorithm
-│   ├── a3c_main.py         # Original training (with CLI)
-│   └── integrated_a3c.py   # CNN+ICM version
+├── app/                        # Streamlit GIS dashboard
+│   └── dashboard.py            #   4 tabs: GIS Map · Benchmark · Animations · XAI
 │
-├── [other algorithms]/     # Similar structure (a2c, dqn, sac, ddpg, vpg, ppo)
+├── configs/
+│   └── default.yaml            # Unified config (paths, splits, models, DRL, simulation)
 │
-├── train_integrated_main.py      # Unified CNN+ICM training
-├── evaluate_integrated_full.py   # Full evaluation
-├── generate_prediction_raster.py # GeoTIFF output
-└── config.py                     # Configuration
+├── data/                       # Raw inputs (not committed to git)
+│   ├── thermal_raster_final.tif
+│   ├── DEM_region_Clip.tif
+│   ├── lulc_area.tif
+│   ├── NDMI_Clip_Resample.tif
+│   ├── [weather rasters].tif
+│   ├── study_boundary.geojson  # Auto-extracted study area polygon
+│   └── firms_active_fires.csv  # Optional: NASA FIRMS hotspot CSV
+│
+├── database/                   # Aligned GeoTIFF stack (output of alignment pipeline)
+│
+├── outputs/                    # All generated outputs
+│   ├── checkpoints/            # Model weights (per algorithm)
+│   ├── products/               # 3 COG TIFFs + GeoJSON hotspots
+│   ├── visuals/                # Benchmark plots, saliency, split map
+│   └── animations/             # UAV patrol & fire spread GIFs
+│
+├── src/wildfire/               # Core Python package
+│   ├── data/
+│   │   ├── alignment.py        # Multi-raster alignment & resampling
+│   │   ├── boundary.py         # Shapefile boundary masking
+│   │   ├── dataset.py          # Patch sampling & fire mask computation
+│   │   ├── features.py         # 12 leak-free feature extraction
+│   │   ├── firms_fetcher.py    # NASA FIRMS CSV fetch & rasterization
+│   │   ├── scaler.py           # RobustChannelScaler
+│   │   └── splits.py           # Spatial block split
+│   ├── envs/
+│   │   ├── active_patrol_env.py  # Factored multi-scale UAV Gymnasium env
+│   │   └── fire_spread_sim.py    # Physics-informed fire spread simulator
+│   ├── models/
+│   │   ├── backbones.py        # CBAM, GroupNorm shared layers
+│   │   ├── drl.py              # SAC, DQN, PPO, A3C agents
+│   │   ├── segmentation.py     # LightweightResUNet (CBAM + Focal-Dice)
+│   │   └── tabular.py          # LightGBM baseline
+│   ├── training/
+│   │   ├── trainer.py          # Unified training loop (all 6 models)
+│   │   └── evaluator.py        # Spatial test evaluation & benchmarking
+│   ├── inference/
+│   │   ├── tiled_predictor.py  # 512×512+halo tiled inference
+│   │   └── exporters.py        # COG, colormap, GeoJSON exporter
+│   ├── viz/
+│   │   ├── plots.py            # Benchmark, saliency, split map plots
+│   │   └── animations.py       # GIF animations (UAV patrol, fire spread)
+│   ├── config.py               # PlatformPaths, load_yaml_config
+│   ├── pipeline.py             # High-level pipeline runners
+│   └── cli.py                  # CLI entry point (wildfire.cli)
+│
+├── tests/
+│   └── test_platform.py        # 11 unit & integration tests
+│
+├── legacy/                     # Archived v1.0 thesis code
+│   ├── algorithms/             # Original DRL implementations
+│   ├── core/                   # Original environments & networks
+│   ├── scripts/                # Training & evaluation scripts
+│   └── results/                # Legacy result CSVs & rasters
+│
+├── Dockerfile
+├── docker-compose.yml
+├── pyproject.toml
+└── configs/default.yaml
 ```
+
+---
+
+## ⚡ Installation & Quickstart
+
+### Prerequisites
+
+- Python 3.11, Conda (recommended)
+- NVIDIA GPU with ≥4 GB VRAM + CUDA 11.8 (CPU fallback supported)
+
+### Setup
+
+```bash
+# 1. Create and activate conda environment
+conda create -n wildfire python=3.11 -y
+conda activate wildfire
+
+# 2. Install PyTorch with CUDA 11.8
+pip install torch==2.5.1+cu118 torchvision==0.20.1+cu118 \
+    --index-url https://download.pytorch.org/whl/cu118
+
+# 3. Install the platform package + dev dependencies
+pip install -e ".[dev]"
+
+# 4. Run the full test suite (all 11 tests should pass)
+pytest -v
+```
+
+> **Windows note:** Use `D:\Miniconda\envs\wildfire\python.exe` explicitly if the system Python resolves to the Windows App Store stub.
+
+---
+
+## 🖥 CLI Reference
+
+### Step 0 — Prepare Data
+
+```bash
+# Extract study area boundary polygon from thermal raster
+python -m wildfire.cli extract-boundary --downsample 16
+
+# Fetch Open-Meteo wind direction & (optionally) NASA FIRMS active fires
+# Set FIRMS_MAP_KEY env var or pass --firms-key
+python -m wildfire.cli fetch-data
+python -m wildfire.cli fetch-data --firms-key YOUR_KEY
+```
+
+### Step 1 — Train
+
+```bash
+# Train all 6 models (SAC, DQN, PPO, A3C, ResUNet, LightGBM)
+python -m wildfire.cli train \
+    --models all \
+    --downsample 8 \
+    --epochs 15 \
+    --episodes 60 \
+    --device cuda
+
+# Train only specific models
+python -m wildfire.cli train --models sac,dqn --epochs 10 --device cuda
+
+# Resume training (loads existing checkpoints, keeps other models in benchmark)
+python -m wildfire.cli train --models sac --resume --episodes 80 --device cuda
+```
+
+> **Re-training after adding `firms_active_fires.csv`:** Only required if you change `target.mode` in `configs/default.yaml` to `firms` or `hybrid`. The default `thermal_anomaly` mode is unaffected by the CSV.
+
+### Step 2 — Evaluate
+
+```bash
+# Evaluate all saved checkpoints on spatial test split
+python -m wildfire.cli evaluate --downsample 8 --device cuda
+```
+
+### Step 3 — Predict (Inference Only)
+
+```bash
+# Export 3 COG TIFFs + GeoJSON hotspots from a saved checkpoint (no retraining)
+python -m wildfire.cli predict --model sac --downsample 8 --device cuda
+python -m wildfire.cli predict --model res_unet --downsample 8 --device cuda
+```
+
+### Step 4 — Animate
+
+```bash
+# Generate UAV patrol + fire spread GIF animations
+python -m wildfire.cli simulate --model sac --wind-dir 63.7 --steps 60
+```
+
+---
+
+## 🌐 REST API Reference
+
+Start the FastAPI backend then visit **`http://127.0.0.1:8000/docs`** for interactive Swagger UI.
+
+```bash
+python -m uvicorn api.main:app --host 127.0.0.1 --port 8000
+```
+
+| Method | Endpoint | Description |
+| :---: | :--- | :--- |
+| `GET` | `/health` | Service health check |
+| `GET` | `/api/v1/models` | List configured model names |
+| `GET` | `/api/v1/benchmark` | Retrieve latest benchmark results |
+| `GET` | `/api/v1/hotspots` | GeoJSON FeatureCollection of predicted hotspots |
+| `GET` | `/api/v1/firms` | GeoJSON FeatureCollection of NASA FIRMS points |
+| `GET` | `/api/v1/wind` | Prevailing wind direction & speed metadata |
+| `GET` | `/api/v1/boundary` | Study area boundary GeoJSON |
+| `GET` | `/api/v1/artifacts/{subdir}/{filename}` | Download any output file (visuals, animations, products) |
+| `POST` | `/api/v1/fetch-data` | Trigger Open-Meteo + NASA FIRMS data fetch |
+| `POST` | `/api/v1/train` | Queue async training job (returns `job_id`) |
+| `GET` | `/api/v1/jobs/{job_id}` | Poll async training job status |
+| `POST` | `/api/v1/predict` | Run tiled inference → 3 COGs + GeoJSON |
+| `POST` | `/api/v1/simulate` | Physics-informed fire spread simulation |
+| `POST` | `/api/v1/simulate-uav` | DRL UAV patrol simulation + GIF export |
+
+---
+
+## 🌐 Running the Web Platform
+
+Open **two terminals** in the activated `wildfire` conda environment:
+
+**Terminal 1 — FastAPI Backend:**
+```bash
+conda activate wildfire
+python -m uvicorn api.main:app --host 127.0.0.1 --port 8000
+# → Swagger UI: http://127.0.0.1:8000/docs
+```
+
+**Terminal 2 — Streamlit GIS Dashboard:**
+```bash
+conda activate wildfire
+python -m streamlit run app/dashboard.py --server.port 8501
+# → Dashboard:  http://localhost:8501
+```
+
+**Or launch both with Docker Compose:**
+```bash
+docker compose up --build
+```
+
+### Dashboard Tabs
+
+| Tab | Contents |
+| :--- | :--- |
+| **🗺️ GIS Hotspots & Risk Map** | Interactive Folium map with Risk COG overlay, Confusion COG, study boundary, predicted hotspot clusters, NASA FIRMS points, basemap switcher (OpenStreetMap / Esri Satellite) |
+| **📊 Spatial Benchmark** | Metric table + grouped bar chart (PR-AUC, ROC-AUC, F1, IoU) for all 6 models |
+| **🎞️ Fire Spread & UAV** | Custom fire spread simulator (interactive sliders), trained DRL UAV patrol animation launcher |
+| **🧠 Explainability & Audit** | Spatial block split map, DRL training curves, gradient saliency by environmental layer |
+
+---
+
+## ⚙️ Configuration
+
+All behaviour is controlled by [`configs/default.yaml`](configs/default.yaml):
+
+```yaml
+data:
+  target:
+    mode: "thermal_anomaly"   # "thermal_anomaly" | "firms" | "hybrid"
+    thermal_quantile: 0.92    # Top 8% hottest valid pixels
+    thermal_z_threshold: 1.5  # Also fire if > mean + 1.5σ
+
+  spatial_split:
+    block_rows: 4
+    block_cols: 4
+    val_ratio: 0.2
+    test_ratio: 0.2
+
+drl:
+  algorithms: ["ppo", "sac", "a3c", "dqn"]
+  episodes: 60
+  obs_patch_size: 11          # Local observation window
+
+simulation:
+  steps: 60
+  wind_direction_deg: 63.7    # Overridden by Open-Meteo fetch
+```
+
+### Fire Mask Modes
+
+| Mode | Ground Truth Source | Retrain Required? |
+| :--- | :--- | :---: |
+| `thermal_anomaly` | `thermal >= max(q92, mean + 1.5σ)` | No |
+| `firms` | Rasterized NASA FIRMS CSV only | **Yes** |
+| `hybrid` | Thermal anomaly **OR** FIRMS (union) | **Yes** |
+
+---
+
+## 📋 Data Requirements
+
+Place raw rasters in `data/` with the following structure. All rasters are automatically aligned to the thermal raster's CRS, resolution, and extent by the alignment pipeline.
+
+```
+data/
+├── thermal_raster_final.tif    # Landsat 8/9 Band 10 thermal (reference raster)
+├── DEM_region_Clip.tif         # Digital Elevation Model (m)
+├── lulc_area.tif               # Land Use / Land Cover (categorical)
+├── NDMI_Clip_Resample.tif      # Normalized Difference Moisture Index
+├── Qair_f_inst_Layer_C_Resam.tif   # Specific humidity (GLDAS)
+├── windspeed_raster_Res_1.tif      # Wind speed (m/s)
+├── soiltemp_Layer_Clip_Resample.tif # Soil temperature (K, GLDAS)
+├── SoilMoist_S_tavg_Cl_Resam.tif   # Soil moisture (kg/m², GLDAS)
+├── chirpsv3_Clip_Resample.tif       # Rainfall (mm, CHIRPS)
+├── study_boundary.geojson       # Auto-generated by `extract-boundary`
+└── firms_active_fires.csv       # Optional: NASA FIRMS VIIRS/MODIS CSV
+```
+
+> **Note:** Derived terrain features (`slope`, `aspect_sin`, `aspect_cos`, `twi_proxy`) and `fuel_index` are computed on-the-fly from DEM and LULC — no separate files needed.
+
+---
+
+## 📚 Legacy Thesis Documentation (v1.0)
+
+<details>
+<summary>Click to expand — Original v1.0 DRL Thesis (archived in <code>legacy/</code>)</summary>
+
+**Engineer's Thesis** · University of Engineering and Technology, VNU Hanoi
+*Deep Reinforcement Learning for Wildfire Hotspot Detection using Satellite Thermal Imagery*
+
+The original thesis compared **11 RL algorithms** (A3C, DDPG, PPO, SAC, DQN, VPG, A2C, Q-Learning, Value Iteration, Policy Iteration, MCTS) in two environment formulations:
+
+| Version | Observation | Network | Exploration |
+| :--- | :--- | :--- | :--- |
+| Original | 1D vector (16 features) | MLP | ε-greedy |
+| Integrated CNN+ICM | 3D tensor [8, 11, 11] | Conv2D | ICM (curiosity) |
+
+### v1.0 Results
+
+| Model | AUC | F1 | PR-AUC | MSE |
+| :--- | :---: | :---: | :---: | :---: |
+| **A3C** | **0.98** | **0.82** | **0.96** | 0.07 |
+| DDPG | 0.97 | 0.67 | 0.86 | 0.10 |
+| VPG | 0.96 | 0.60 | 0.83 | 0.02 |
+| SAC | 0.95 | 0.58 | 0.80 | **0.007** |
+| PPO | 0.87 | 0.33 | 0.48 | 0.07 |
+| DQN | 0.87 | 0.41 | 0.32 | 0.13 |
+
+All v1.0 code is preserved in `legacy/` and is **not affected** by the v2.0 platform.
+
+</details>
 
 ---
 
 ## 👤 Author
 
-**Le Toan Thang**  
-Student ID: 21021441  
-University of Engineering and Technology, VNU Hanoi  
-Email: toanthangvietduc@gmail.com
+**Lê Toàn Thắng** — Student ID 21021441  
+University of Engineering and Technology, Vietnam National University Hanoi  
+📧 toanthangvietduc@gmail.com
 
 ---
 
 ## 📄 License
 
-MIT License - see [LICENSE](LICENSE) for details.
+This project is licensed under the [MIT License](LICENSE).

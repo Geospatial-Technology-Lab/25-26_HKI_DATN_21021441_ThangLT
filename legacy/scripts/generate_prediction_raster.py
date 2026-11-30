@@ -162,8 +162,14 @@ def create_full_prediction_map(network, thermal_data, weather_data, device='cpu'
             if torch.isnan(batch_tensor).any():
                 batch_tensor = torch.nan_to_num(batch_tensor, nan=0.0)
             
-            # Get policy output
-            policy, _ = network(batch_tensor)
+            # Get policy output uniformly across AC / DQN / SAC / DDPG
+            out = network(batch_tensor)
+            if isinstance(out, tuple):
+                policy = out[0]
+            elif out.shape[-1] == 6 and not torch.allclose(out.sum(dim=-1), torch.ones(out.shape[0], device=out.device), atol=1e-2):
+                policy = torch.softmax(out, dim=-1)
+            else:
+                policy = out
             
             # Action 5 = Predict Fire, use its probability as fire probability
             fire_probs = policy[:, 5].cpu().numpy()
@@ -279,7 +285,17 @@ def main():
         print(f"  ✗ Model not found for {args.algorithm}")
         return
     
-    network = trainer.agents[0].local_network if hasattr(trainer.agents[0], 'local_network') else trainer.agents[0].network
+    agent0 = trainer.agents[0]
+    if hasattr(agent0, 'local_network'):
+        network = agent0.local_network
+    elif hasattr(agent0, 'network'):
+        network = agent0.network
+    elif hasattr(agent0, 'q_network'):
+        network = agent0.q_network
+    elif hasattr(agent0, 'policy'):
+        network = agent0.policy
+    else:
+        network = agent0.actor
     print("  ✓ Model loaded")
     
     # Load thermal data

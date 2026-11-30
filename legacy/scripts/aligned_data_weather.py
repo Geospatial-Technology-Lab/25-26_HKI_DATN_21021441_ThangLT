@@ -80,7 +80,7 @@ def validate_and_align_tif_files(thermal_path, landcover_path, weather_tifs, out
                     src_crs=landcover_crs,
                     dst_transform=thermal_transform,
                     dst_crs=thermal_crs,
-                    resampling=Resampling.cubic  # Use nearest for categorical data
+                    resampling=Resampling.nearest  # Use nearest for categorical data
                 )
                 
                 # Save aligned landcover
@@ -154,7 +154,7 @@ def validate_and_align_tif_files(thermal_path, landcover_path, weather_tifs, out
                         src_crs=weather_crs,
                         dst_transform=thermal_transform,
                         dst_crs=thermal_crs,
-                        resampling=Resampling.cubic  # Use bilinear for continuous data
+                        resampling=Resampling.bilinear  # Use bilinear for continuous data
                     )
                     
                     # Handle NaN values

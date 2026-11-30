@@ -183,8 +183,19 @@ class IntegratedDDPGAgent:
             t.data.copy_(self.tau * s.data + (1 - self.tau) * t.data)
         for t, s in zip(self.critic_target.parameters(), self.critic.parameters()):
             t.data.copy_(self.tau * s.data + (1 - self.tau) * t.data)
-        
-        return {'critic_loss': critic_loss.item(), 'actor_loss': actor_loss.item()}
+
+        icm_loss = 0.0
+        if self.use_icm:
+            pred_act, pred_next, actual_next = self.icm(states, next_states, actions)
+            inv_loss = F.cross_entropy(pred_act, actions)
+            fwd_loss = 0.5 * F.mse_loss(pred_next, actual_next.detach())
+            icm_total = 0.8 * inv_loss + 0.2 * fwd_loss
+            self.icm_optimizer.zero_grad()
+            icm_total.backward()
+            self.icm_optimizer.step()
+            icm_loss = icm_total.item()
+
+        return {'critic_loss': critic_loss.item(), 'actor_loss': actor_loss.item(), 'icm_loss': icm_loss}
     
     def clear_buffer(self):
         pass

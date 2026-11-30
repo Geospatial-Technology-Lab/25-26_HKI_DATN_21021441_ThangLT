@@ -1,0 +1,117 @@
+project:
+  name: "Wildfire Geospatial AI Platform"
+  seed: 42
+  output_dir: "outputs"
+
+paths:
+  thermal_raw: "data/thermal_raster_final.tif"
+  landcover_raw: "data/lulc_area.tif"
+  boundary_vector: "data/study_boundary.geojson"
+  aligned_dir: "database"
+  landcover_aligned: "database/aligned_landcover.tif"
+  weather_raw:
+    humidity: "data/Qair_f_inst_Layer_C_Resam.tif"
+    wind_speed: "data/windspeed_raster_Res_1.tif"
+    soil_temp: "data/soiltemp_Layer_Clip_Resample.tif"
+    soil_moisture: "data/SoilMoist_S_tavg_Cl_Resam.tif"
+    rainfall: "data/chirpsv3_Clip_Resample.tif"
+    ndmi: "data/NDMI_Clip_Resample.tif"
+    dem: "data/DEM_region_Clip.tif"
+  weather_aligned:
+    humidity: "database/aligned_humidity.tif"
+    wind_speed: "database/aligned_wind_speed.tif"
+    soil_temp: "database/aligned_soil_temp.tif"
+    soil_moisture: "database/aligned_soil_moisture.tif"
+    rainfall: "database/aligned_rainfall.tif"
+    ndmi: "database/aligned_ndmi.tif"
+    dem: "database/aligned_dem.tif"
+  firms_csv: "data/firms_active_fires.csv"
+
+data:
+  patch_size: 64
+  stride: 32
+  obs_patch_size: 11
+  # Physical sanity bounds matching true units (e.g. GLDAS Kelvin soil_temp & kg/m^2 soil_moisture)
+  clip_bounds:
+    ndmi: [-1.0, 1.1]
+    humidity: [0.0001, 0.05]
+    wind_speed: [0.0, 50.0]
+    rainfall: [0.0, 500.0]
+    soil_moisture: [0.01, 50.0]
+    soil_temp: [250.0, 350.0]
+    dem: [1.0, 4000.0]
+  # Robust quantile normalization [q_low, q_high] -> [-1, 1]
+  robust_quantiles: [0.01, 0.99]
+  # Susceptibility mode excludes thermal from input features (no target leakage)
+  include_thermal_input: false
+  # Spatial block split configuration
+  spatial_split:
+    block_rows: 4
+    block_cols: 4
+    val_ratio: 0.2
+    test_ratio: 0.2
+  # Thermal anomaly target definition when external FIRMS labels are absent
+  target:
+    mode: "thermal_anomaly"  # "thermal_anomaly" | "firms" | "hybrid"
+    thermal_quantile: 0.92   # Top 8% hottest valid pixels per scene or z-score threshold
+    thermal_z_threshold: 1.5
+
+features:
+  include_terrain_derivatives: true   # slope, aspect_sin, aspect_cos, twi_proxy
+  include_landcover_features: true    # normalized / one-hot fuel susceptibility proxy
+  landcover_num_classes: 10
+
+drl:
+  algorithms: ["ppo", "sac", "a3c", "dqn"]
+  episodes: 300
+  steps_per_update: 256
+  max_steps_per_episode: 200
+  patrol_budget: 200
+  gamma: 0.99
+  gae_lambda: 0.95
+  lr: 0.0003
+  entropy_coeff: 0.02
+  value_coeff: 0.5
+  use_icm: true
+  icm_beta: 0.2
+  intrinsic_reward_scale: 0.01
+  norm_type: "group"   # group | layer (never BatchNorm for batch_size=1)
+  use_attention: true  # CBAM channel+spatial attention
+  use_amp: true
+
+segmentation:
+  model: "res_unet"
+  base_channels: 24    # Lightweight for 4GB VRAM (GTX 960M)
+  epochs: 25
+  batch_size: 8
+  lr: 0.001
+  weight_decay: 0.0001
+  focal_alpha: 0.75
+  focal_gamma: 2.0
+  use_amp: true
+
+tabular:
+  model: "lightgbm"
+  sample_pixels: 120000
+  n_estimators: 400
+  learning_rate: 0.05
+  num_leaves: 63
+
+inference:
+  tile_size: 512
+  halo: 16
+  batch_size: 4
+  use_amp: true
+  export_cog: true
+  export_geojson: true
+  hotspot_prob_threshold: 0.65
+  min_hotspot_pixels: 16
+
+simulation:
+  grid_size: 128
+  steps: 80
+  base_spread_prob: 0.22
+  wind_weight: 0.45
+  slope_weight: 0.30
+  moisture_weight: 0.35
+  wind_direction_deg: 45.0

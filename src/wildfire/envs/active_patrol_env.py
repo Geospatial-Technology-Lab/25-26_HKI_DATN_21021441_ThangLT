@@ -10,17 +10,24 @@ import numpy as np
 from scipy.ndimage import distance_transform_edt, uniform_filter
 
 
+DEFAULT_COARSE_KERNELS: Tuple[int, ...] = (5, 15)
+
+
 def build_multiscale_feature_map(
     feature_stack: np.ndarray,
-    coarse_kernel: int = 5,
+    coarse_kernels: Sequence[int] = DEFAULT_COARSE_KERNELS,
+    coarse_kernel: Optional[int] = None,
 ) -> np.ndarray:
     """
-    Precompute [2 * C, H, W] stack combining fine pixel-level features with
-    regional smoothed context (equivalent to multi-scale receptive field in U-Net).
+    Precompute [(1 + len(coarse_kernels)) * C, H, W] stack combining fine pixel-level features
+    with 5x5 local and 15x15 wide-area regional context (3-scale terrain/weather pyramid).
     """
-    c, h, w = feature_stack.shape
-    coarse = uniform_filter(feature_stack.astype(np.float32), size=(1, coarse_kernel, coarse_kernel), mode="nearest")
-    return np.concatenate([feature_stack.astype(np.float32, copy=False), coarse.astype(np.float32)], axis=0)
+    kernels = (coarse_kernel,) if coarse_kernel is not None else tuple(coarse_kernels)
+    base = feature_stack.astype(np.float32, copy=False)
+    scales = [base]
+    for k in kernels:
+        scales.append(uniform_filter(base, size=(1, int(k), int(k)), mode="nearest").astype(np.float32))
+    return np.concatenate(scales, axis=0)
 
 
 class ActiveWildfirePatrolEnv(gym.Env):
@@ -65,7 +72,7 @@ class ActiveWildfirePatrolEnv(gym.Env):
 
         self.raw_stack = feature_stack.astype(np.float32, copy=False)
         self.base_channels, self.height, self.width = self.raw_stack.shape
-        self.ms_stack = build_multiscale_feature_map(self.raw_stack, coarse_kernel=5)
+        self.ms_stack = build_multiscale_feature_map(self.raw_stack)
         self.ms_channels = self.ms_stack.shape[0]
         self.num_channels = self.ms_channels + 3  # + visited, predicted, budget_ratio
 

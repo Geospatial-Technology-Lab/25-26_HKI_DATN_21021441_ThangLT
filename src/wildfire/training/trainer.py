@@ -14,6 +14,7 @@ from torch.utils.tensorboard import SummaryWriter
 from wildfire.data.dataset import PatchSample
 from wildfire.envs.active_patrol_env import (
     ActiveWildfirePatrolEnv,
+    DEFAULT_COARSE_KERNELS,
     VectorizedPatrolEnv,
     build_multiscale_feature_map,
 )
@@ -211,7 +212,7 @@ def train_drl_model(
     drl_cfg = cfg["drl"]
     seed = int(cfg["project"]["seed"])
     base_channels = train_patches[0].features.shape[0]
-    in_channels = 2 * base_channels + 3  # fine + regional coarse + visited/predicted/budget
+    in_channels = (1 + len(DEFAULT_COARSE_KERNELS)) * base_channels + 3  # 3-scale pyramid + 3 patrol planes
     obs_patch = int(cfg["data"].get("obs_patch_size", 11))
     max_steps = int(drl_cfg.get("max_steps_per_episode", 160))
     rounds = int(episodes_override if episodes_override is not None else drl_cfg.get("episodes", 40))
@@ -377,7 +378,7 @@ def _collect_drl_outputs(
     all_true, all_out = [], []
 
     for p in patches:
-        ms_stack = build_multiscale_feature_map(p.features, coarse_kernel=5)
+        ms_stack = build_multiscale_feature_map(p.features)
         x = torch.from_numpy(ms_stack).float().unsqueeze(0).to(device)
         padded = torch.nn.functional.pad(x, (half, half, half, half), mode="replicate")
         unfolded = padded.unfold(2, obs_patch, 1).unfold(3, obs_patch, 1)
@@ -480,9 +481,9 @@ def load_trained_models(
                 th = float(json.load(f).get("threshold", 0.5))
         bundle["LightGBM"] = {"model": lgbm, "threshold": th, "ckpt_dir": str(ckpt_root / "lightgbm")}
 
-    # DRL Core (2 * in_channels multi-scale + 3 dynamic memory/budget planes)
+    # DRL Core ((1 + len(DEFAULT_COARSE_KERNELS)) * in_channels multi-scale + 3 dynamic memory/budget planes)
     drl_cfg = cfg["drl"]
-    drl_channels = 2 * in_channels + 3
+    drl_channels = (1 + len(DEFAULT_COARSE_KERNELS)) * in_channels + 3
     for algo in drl_cfg["algorithms"]:
         d_ckpt = ckpt_root / algo.lower() / "best.pt"
         if not d_ckpt.exists():

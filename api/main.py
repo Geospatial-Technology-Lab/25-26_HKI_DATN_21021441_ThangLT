@@ -110,6 +110,16 @@ def get_patrol_kpis() -> dict:
         return {"patrol_kpis": json.load(f)}
 
 
+@app.get("/api/v1/multiseed")
+def get_multiseed_summary() -> dict:
+    paths = PlatformPaths()
+    ms_file = paths.output_dir / "multiseed_summary.json"
+    if not ms_file.exists():
+        return {"multiseed": [], "message": "No multi-seed benchmark found yet."}
+    with open(ms_file, "r", encoding="utf-8") as f:
+        return {"multiseed": json.load(f)}
+
+
 @app.get("/api/v1/hotspots")
 def get_hotspots() -> dict:
     paths = PlatformPaths()

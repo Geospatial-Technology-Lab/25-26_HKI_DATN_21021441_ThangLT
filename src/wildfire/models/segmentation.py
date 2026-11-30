@@ -44,12 +44,11 @@ class LightweightResUNet(nn.Module):
         self.head = nn.Conv2d(c1, 1, kernel_size=1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # Pad dynamically if spatial dims aren't divisible by 8
+        # Pad unconditionally to multiple of 8 for TracerWarning-free ONNX export on dynamic tile sizes
         h, w = x.shape[2], x.shape[3]
         pad_h = (8 - h % 8) % 8
         pad_w = (8 - w % 8) % 8
-        if pad_h or pad_w:
-            x = F.pad(x, (0, pad_w, 0, pad_h), mode="replicate")
+        x = F.pad(x, (0, pad_w, 0, pad_h), mode="constant")
 
         e1 = self.enc1(x)
         e2 = self.enc2(self.pool(e1))
@@ -61,9 +60,7 @@ class LightweightResUNet(nn.Module):
         d1 = self.dec1(torch.cat([self.up1(d2), e1], dim=1))
         logits = self.head(d1)
 
-        if pad_h or pad_w:
-            logits = logits[:, :, :h, :w]
-        return logits
+        return logits[:, :, :h, :w]
 
     @torch.no_grad()
     def predict_proba(self, x: torch.Tensor) -> torch.Tensor:

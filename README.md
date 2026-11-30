@@ -10,7 +10,7 @@
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.41-FF4B4B?style=flat-square&logo=streamlit&logoColor=white)](https://streamlit.io/)
 [![CUDA](https://img.shields.io/badge/CUDA-11.8-76B900?style=flat-square&logo=nvidia&logoColor=white)](https://developer.nvidia.com/cuda-11-8-0-download-archive)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-11%20passed-success?style=flat-square&logo=pytest)](tests/)
+[![Tests](https://img.shields.io/badge/Tests-12%20passed-success?style=flat-square&logo=pytest)](tests/)
 
 <br/>
 
@@ -98,28 +98,39 @@ This platform evolves an original DRL-based wildfire detection thesis into a **c
 
 ## 📊 Spatial Test Benchmark
 
-Evaluated on **453,547 spatially held-out test pixels** (`--downsample 8`, `118` non-overlapping geographic test patches, zero data leakage).
+Evaluated on **453,547 spatially held-out test pixels** (`--downsample 8`, `118` non-overlapping geographic test patches, zero data leakage) using the **3-Scale (`39`-channel) Dual-Stream DRL** architecture.
 
 | Model | Type | ROC-AUC | PR-AUC | F1 | Recall | IoU | Brier |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **DQN** ⭐ | DRL · Off-policy | 0.9056 | **0.6053** | 0.5196 | 0.4307 | 0.3510 | 0.1311 |
-| **A3C** ⭐ | DRL · On-policy | 0.9168 | 0.5872 | **0.6114** | **0.7255** | **0.4403** | 0.1412 |
-| **ResUNet** | CNN Segmentation | **0.9222** | 0.5745 | 0.5762 | 0.6012 | 0.4047 | **0.0837** |
-| **SAC** | DRL · Off-policy | 0.9186 | 0.5618 | 0.5008 | 0.4291 | 0.3340 | 0.1304 |
-| **PPO** | DRL · On-policy | 0.8929 | 0.4648 | 0.2691 | 0.1793 | 0.1555 | 0.1396 |
+| **DQN** ⭐ | DRL · Off-policy | 0.8969 | **0.5908** | 0.5678 | 0.5220 | 0.3964 | 0.1649 |
+| **SAC** ⭐ | DRL · Off-policy | 0.9216 | **0.5759** | 0.5577 | 0.5391 | 0.3867 | 0.0852 |
+| **ResUNet** | CNN Segmentation | **0.9222** | 0.5745 | **0.5762** | **0.6012** | **0.4047** | **0.0837** |
+| **PPO** | DRL · On-policy | 0.9054 | 0.4943 | 0.3822 | 0.2964 | 0.2362 | 0.1070 |
+| **A3C** | DRL · On-policy | 0.8340 | 0.4819 | 0.5226 | 0.5683 | 0.3537 | 0.1629 |
 | **LightGBM** | Gradient Boosting | 0.8774 | 0.4275 | 0.3968 | 0.3683 | 0.2475 | 0.1130 |
 
-> **Both `DQN` (`PR-AUC 0.6053`) and `A3C` (`F1 0.6114`, `Recall 0.7255`, `IoU 0.4403`, `PR-AUC 0.5872`) outperform `ResUNet` (`PR-AUC 0.5745`, `F1 0.5762`)** using the Dual-Stream Encoder & Stratified Replay.
+> **Both `DQN` (`PR-AUC 0.5908`) and `SAC` (`PR-AUC 0.5759`, `ROC-AUC 0.9216`, calibrated `Brier 0.0852`) outperform `ResUNet` (`PR-AUC 0.5745`)** on precision-recall balance across unseen spatial blocks.
 
 ### 🛸 Active UAV Patrol Efficiency (`100`-Step Budget, `6` Spatial Test Episodes)
 
 | Agent | Discovery Rate | Patrol Precision | First Fire Step | Unique Coverage |
 | :--- | :---: | :---: | :---: | :---: |
-| **DQN** ⭐ | **3.47%** (~8.6× Random) | **93.57%** | 4.17 | 1.00 |
-| **SAC** | 2.54% (~6.3× Random) | 89.06% | 5.33 | 1.01 |
-| **A3C** | 2.11% (~5.3× Random) | 56.55% | **2.33** | 1.01 |
+| **DQN** ⭐ | **3.17%** (~7.9× Random) | **88.64%** | **3.00** | 1.01 |
+| **SAC** | 2.64% (~6.6× Random) | 81.88% | 8.33 | 1.00 |
+| **A3C** | 1.57% (~3.9× Random) | 57.59% | 6.17 | 1.01 |
+| **PPO** | 0.85% (~2.1× Random) | 43.17% | 53.50 | 1.01 |
 | **RandomWalk** | 0.40% | 54.24% | 6.67 | 0.96 |
-| **PPO** | 0.29% | 48.85% | 66.83 | 1.01 |
+
+### 🔁 Multi-Seed Stability Benchmark (`seeds = [42, 123, 777]`, `--downsample 16`)
+
+| Model | ROC-AUC (Mean ± Std) | PR-AUC (Mean ± Std) | F1 (Mean ± Std) | IoU (Mean ± Std) |
+| :--- | :---: | :---: | :---: | :---: |
+| **ResUNet** | 0.9195 ± 0.0098 | **0.6399 ± 0.0230** | 0.5439 ± 0.0209 | 0.3738 ± 0.0199 |
+| **DQN** ⭐ | 0.9079 ± 0.0087 | 0.6226 ± 0.0231 | **0.5735 ± 0.0262** | **0.4025 ± 0.0260** |
+| **SAC** ⭐ | **0.9199 ± 0.0078** | 0.6221 ± 0.0257 | 0.4819 ± 0.0565 | 0.3192 ± 0.0484 |
+| **PPO** | 0.9109 ± 0.0066 | 0.5819 ± 0.0311 | 0.2178 ± 0.2724 | 0.1523 ± 0.1970 |
+| **A3C** | 0.8665 ± 0.0420 | 0.5033 ± 0.0443 | 0.1903 ± 0.0916 | 0.1081 ± 0.0575 |
+| **LightGBM** | 0.8695 ± 0.0033 | 0.4598 ± 0.0146 | 0.4127 ± 0.0293 | 0.2604 ± 0.0236 |
 
 ---
 
@@ -142,7 +153,7 @@ Evaluated on **453,547 spatially held-out test pixels** (`--downsample 8`, `118`
 | **PPO** | PPO-Clip | Dual-Stream Encoder, Masked `nav_masks` GAE updates, GroupNorm, CBAM attention |
 | **A3C** | Sync Actor-Critic | Dual-Stream Encoder, Masked `nav_masks` advantage updates, GroupNorm, ICM |
 
-> All agents use a **Dual-Stream Factored `(nav, det)` Architecture**: `det_head` consumes only static `24`-channel multi-scale terrain/weather layers (invariant between RL patrol and full-raster inference), while `nav_head` fuses environment embeddings with `PatrolMemoryEncoder` over the `3` dynamic patrol memory planes (`visited`, `predictions`, `budget`).
+> All agents use a **Dual-Stream Factored `(nav, det)` Architecture**: `det_head` consumes only static **`36`-channel 3-scale** (`1×1` fine + `5×5` local + `15×15` wide-area) terrain/weather layers (invariant between RL patrol and full-raster inference), while `nav_head` fuses environment embeddings with `PatrolMemoryEncoder` over the `3` dynamic patrol memory planes (`visited`, `predictions`, `budget`), forming a `39`-channel multi-scale observation.
 
 ### 🗺️ GIS Outputs
 | File | Type | Description |
@@ -314,11 +325,14 @@ python -m wildfire.cli predict --model sac --downsample 8 --device cuda
 python -m wildfire.cli predict --model res_unet --downsample 8 --device cuda
 ```
 
-### Step 4 — Animate
+### Step 4 — Animate & Multi-Seed Benchmark
 
 ```bash
 # Generate UAV patrol + fire spread GIF animations
 python -m wildfire.cli simulate --model sac --wind-dir 63.7 --steps 60
+
+# Run multi-seed stability benchmark (mean +/- std)
+python -m wildfire.cli multiseed --seeds 42,123,777 --downsample 16 --episodes 20 --epochs 8 --device cuda
 ```
 
 ---
@@ -337,6 +351,7 @@ python -m uvicorn api.main:app --host 127.0.0.1 --port 8000
 | `GET` | `/api/v1/models` | List configured model names |
 | `GET` | `/api/v1/benchmark` | Retrieve latest benchmark results |
 | `GET` | `/api/v1/patrol-kpis` | Retrieve Active UAV Patrol efficiency KPIs |
+| `GET` | `/api/v1/multiseed` | Retrieve Multi-Seed stability benchmark (`mean ± std`) |
 | `GET` | `/api/v1/hotspots` | GeoJSON FeatureCollection of predicted hotspots |
 | `GET` | `/api/v1/firms` | GeoJSON FeatureCollection of NASA FIRMS points |
 | `GET` | `/api/v1/wind` | Prevailing wind direction & speed metadata |

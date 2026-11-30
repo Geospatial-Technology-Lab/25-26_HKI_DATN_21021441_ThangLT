@@ -13,7 +13,7 @@ from wildfire.data.dataset import generate_synthetic_scene, prepare_spatial_data
 from wildfire.data.features import compute_terrain_derivatives, get_feature_names
 from wildfire.data.scaler import RobustChannelScaler
 from wildfire.data.splits import assign_block_splits
-from wildfire.envs.active_patrol_env import ActiveWildfirePatrolEnv
+from wildfire.envs.active_patrol_env import ActiveWildfirePatrolEnv, DEFAULT_COARSE_KERNELS
 from wildfire.envs.fire_spread_sim import FireSpreadSimulator
 from wildfire.inference.exporters import export_cog_raster, extract_hotspots_geojson
 from wildfire.inference.tiled_predictor import TiledWildfirePredictor
@@ -70,12 +70,13 @@ def test_prepare_spatial_datasets_and_env():
     env = ActiveWildfirePatrolEnv(
         sample.features, sample.target, valid_mask=vmask, obs_patch_size=11, max_steps=20, seed=7
     )
+    expected_ch = (1 + len(DEFAULT_COARSE_KERNELS)) * len(names) + 3
     obs, info = env.reset()
-    assert obs.shape == (2 * len(names) + 3, 11, 11)
+    assert obs.shape == (expected_ch, 11, 11)
     assert vmask[env.current_pos]
     for act in range(8):
         obs2, rew, term, trunc, info = env.step(act)
-        assert obs2.shape == (2 * len(names) + 3, 11, 11)
+        assert obs2.shape == (expected_ch, 11, 11)
         assert vmask[env.current_pos]
         assert isinstance(rew, float)
 
@@ -83,7 +84,7 @@ def test_prepare_spatial_datasets_and_env():
 @pytest.mark.parametrize("algo", ["ppo", "sac", "a3c", "dqn"])
 def test_core_drl_agents_batch1_safe_and_unified_predict(algo: str):
     seed_everything(42)
-    c = 27
+    c = (1 + len(DEFAULT_COARSE_KERNELS)) * 12 + 3
     agent = build_drl_agent(algo, in_channels=c, device="cpu", use_icm=True)
     obs = np.random.randn(c, 11, 11).astype(np.float32)
     (nav, det), nav_p, det_p = agent.select_action(obs, deterministic=False)
@@ -148,6 +149,7 @@ def test_fire_spread_simulator_and_api_health():
     assert client.get("/api/v1/firms").json()["type"] == "FeatureCollection"
     assert client.get("/api/v1/boundary").json()["type"] == "FeatureCollection"
     assert "patrol_kpis" in client.get("/api/v1/patrol-kpis").json()
+    assert "multiseed" in client.get("/api/v1/multiseed").json()
 
 
 def test_selective_training_resume_and_inference_only(tmp_path: Path, monkeypatch):
@@ -225,3 +227,42 @@ def test_firms_rasterization_and_hybrid_target(tmp_path: Path):
     hybrid = compute_target_mask(th, vm, mode="hybrid", firms_mask=f_mask)
     assert only_firms.sum() == f_mask.sum()
     assert hybrid.sum() > f_mask.sum()
+
+
+def test_multiseed_benchmark_and_onnx_zero_tracer_warnings(tmp_path: Path, monkeypatch):
+    import warnings
+    from wildfire.pipeline import run_multiseed_benchmark
+    from wildfire.training.trainer import export_unet_to_onnx
+    import wildfire.pipeline as pl
+
+    net = LightweightResUNet(in_channels=12, base_channels=8)
+    with warnings.catch_warnings(record=True) as ws:
+        warnings.simplefilter("always", category=torch.jit.TracerWarning)
+        export_unet_to_onnx(net, in_channels=12, onnx_path=tmp_path / "unet.onnx", patch_size=64)
+    wildfire_tracer_warnings = [w for w in ws if "segmentation.py" in str(w.filename)]
+    assert len(wildfire_tracer_warnings) == 0
+
+    cfg = load_yaml_config()
+    cfg["project"]["output_dir"] = str(tmp_path)
+    cfg["data"]["patch_size"] = 64
+    cfg["data"]["stride"] = 32
+    monkeypatch.setattr(pl, "load_yaml_config", lambda *_args, **_kwargs: cfg)
+
+    class _TmpPaths:
+        root = tmp_path
+        thermal_raw = tmp_path / "none.tif"
+        landcover_raw = tmp_path / "none_lc.tif"
+        landcover_aligned = tmp_path / "none_lc_a.tif"
+        weather_raw = {}
+        weather_aligned = {}
+        firms_csv = tmp_path / "firms.csv"
+        output_dir = tmp_path
+
+    monkeypatch.setattr(pl, "PlatformPaths", lambda: _TmpPaths())
+
+    ms_res = run_multiseed_benchmark(
+        seeds=(11, 22), use_synthetic=True, episodes=1, device="cpu", models=["lightgbm"]
+    )
+    assert (tmp_path / "multiseed_summary.csv").exists()
+    assert ms_res["summary"][0]["num_seeds"] == 2
+    assert "pr_auc_mean" in ms_res["summary"][0] and "pr_auc_std" in ms_res["summary"][0]

@@ -186,7 +186,7 @@ def plot_drl_saliency(
     device: str = "cpu",
 ) -> Dict[str, float]:
     """Compute input-gradient saliency across the 12 environmental layers for the best DRL agent."""
-    ms_stack = build_multiscale_feature_map(sample_patch, coarse_kernel=5)
+    ms_stack = build_multiscale_feature_map(sample_patch)
     c_base = len(feature_names)
     c_ms, h, w = ms_stack.shape
     cy, cx = h // 2, w // 2
@@ -214,8 +214,10 @@ def plot_drl_saliency(
     score.backward()
 
     grads = x.grad.detach().abs().squeeze(0).cpu().numpy()
-    # Combine fine channel i and coarse channel i + c_base attribution
-    per_channel = grads[:c_base].mean(axis=(1, 2)) + grads[c_base : 2 * c_base].mean(axis=(1, 2))
+    num_scales = max(1, c_ms // c_base)
+    per_channel = np.zeros(c_base, dtype=np.float32)
+    for s_idx in range(num_scales):
+        per_channel += grads[s_idx * c_base : (s_idx + 1) * c_base].mean(axis=(1, 2))
     total = max(float(per_channel.sum()), 1e-8)
     importance = {name: float(val / total) for name, val in zip(feature_names, per_channel)}
 

@@ -146,9 +146,20 @@ def run_fetch_external_data(
     if firms_key:
         df_firms = fetch_nasa_firms_csv(paths.thermal_raw, map_key=firms_key, save_path=paths.firms_csv)
         result["firms_hotspots_count"] = int(len(df_firms))
+        result["firms_source"] = "nasa-firms-api-key"
     else:
-        result["firms_hotspots_count"] = 0
-        result["firms_note"] = "Provide --firms-key (or FIRMS_MAP_KEY) to download NASA FIRMS active fires."
+        try:
+            df_firms = fetch_nasa_firms_csv(paths.thermal_raw, map_key=None, save_path=paths.firms_csv)
+            result["firms_hotspots_count"] = int(len(df_firms))
+            result["firms_source"] = "nasa-firms-public-se-asia-7d"
+            if df_firms.empty:
+                result["firms_note"] = (
+                    "0 active fires in public 7-day SE Asia feed for study bbox right now; "
+                    "pass --firms-key (FIRMS_MAP_KEY) to query historical archive dates."
+                )
+        except Exception as exc:
+            result["firms_hotspots_count"] = 0
+            result["firms_note"] = f"Public FIRMS fallback failed ({exc}); provide FIRMS_MAP_KEY."
     return result
 
 
@@ -652,3 +663,102 @@ def run_simulation_pipeline(
         wind_dir_override=wind_dir_deg,
         steps_override=steps,
     )
+
+
+def run_multiseed_benchmark(
+    config_path: Optional[str] = None,
+    seeds: Tuple[int, ...] = (42, 123, 777),
+    use_synthetic: bool = False,
+    downsample: int = 16,
+    episodes: Optional[int] = None,
+    epochs: Optional[int] = None,
+    device: Optional[str] = None,
+    models: Optional[List[str]] = None,
+) -> Dict[str, object]:
+    """
+    Evaluate model stability across multiple random seeds on a fixed Spatial Test Split,
+    aggregating mean +/- std metrics to outputs/multiseed_summary.{csv,json}.
+    """
+    import copy
+    import pandas as pd
+    import torch
+
+    base_cfg = load_yaml_config(config_path)
+    paths = PlatformPaths()
+    out_dir = paths.output_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if device is None:
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    if epochs is not None:
+        base_cfg["segmentation"]["epochs"] = int(epochs)
+
+    requested = {m.strip().lower() for m in (models or ["all"])}
+    selected = set(ALL_MODEL_KEYS) if "all" in requested else requested
+
+    thermal, weather, landcover, valid_mask, _, firms_mask, pixel_size_m = _load_scene(
+        base_cfg, paths, use_synthetic=use_synthetic, downsample=downsample
+    )
+    # Keep the Spatial Test Split constant across seeds for apples-to-apples stability assessment
+    splits, _, feature_names, _, _ = prepare_spatial_datasets(
+        thermal, weather, landcover, valid_mask, base_cfg, firms_mask=firms_mask, pixel_size_m=pixel_size_m
+    )
+    train_patches, val_patches, test_patches = splits["train"], splits["val"], splits["test"]
+    eval_patches = test_patches if test_patches else val_patches
+
+    all_bench_rows, all_patrol_rows = [], []
+    for s in seeds:
+        seed_everything(int(s))
+        cfg_s = copy.deepcopy(base_cfg)
+        cfg_s["project"]["seed"] = int(s)
+        seed_dir = out_dir / "multiseed" / f"seed_{int(s)}"
+        seed_dir.mkdir(parents=True, exist_ok=True)
+        bundle: Dict[str, dict] = {}
+
+        if "res_unet" in selected:
+            bundle["ResUNet"] = train_segmentation_model(
+                train_patches, val_patches, cfg_s, seed_dir, device=device
+            )
+        if "lightgbm" in selected:
+            bundle["LightGBM"] = train_tabular_model(
+                train_patches, val_patches, feature_names, cfg_s, seed_dir
+            )
+        for algo in cfg_s["drl"]["algorithms"]:
+            if algo.lower() in selected:
+                bundle[algo.upper()] = train_drl_model(
+                    algo, train_patches, val_patches, cfg_s, seed_dir, device=device, episodes_override=episodes
+                )
+
+        df_b = evaluate_all_models(eval_patches, bundle, obs_patch=int(cfg_s["data"]["obs_patch_size"]), device=device)
+        if not df_b.empty:
+            df_b["seed"] = int(s)
+            all_bench_rows.append(df_b)
+        df_p = evaluate_patrol_kpis(
+            eval_patches, bundle, obs_patch=int(cfg_s["data"]["obs_patch_size"]), device=device, seed=int(s)
+        )
+        if not df_p.empty:
+            df_p["seed"] = int(s)
+            all_patrol_rows.append(df_p)
+
+    summary_rows = []
+    if all_bench_rows:
+        df_all = pd.concat(all_bench_rows, ignore_index=True)
+        df_p_all = pd.concat(all_patrol_rows, ignore_index=True) if all_patrol_rows else pd.DataFrame()
+        metrics = ["roc_auc", "pr_auc", "f1", "precision", "recall", "iou", "brier"]
+        for model_name, grp in df_all.groupby("model"):
+            row: Dict[str, object] = {"model": str(model_name), "num_seeds": int(len(grp))}
+            for m in metrics:
+                row[f"{m}_mean"] = float(grp[m].mean())
+                row[f"{m}_std"] = float(grp[m].std(ddof=0))
+            if not df_p_all.empty and model_name in set(df_p_all["model"]):
+                p_grp = df_p_all[df_p_all["model"] == model_name]
+                row["discovery_rate_mean"] = float(p_grp["discovery_rate"].mean())
+                row["discovery_rate_std"] = float(p_grp["discovery_rate"].std(ddof=0))
+            summary_rows.append(row)
+
+        df_summary = pd.DataFrame(summary_rows).sort_values(by="pr_auc_mean", ascending=False).reset_index(drop=True)
+        df_summary.to_csv(out_dir / "multiseed_summary.csv", index=False)
+        with open(out_dir / "multiseed_summary.json", "w", encoding="utf-8") as f:
+            json.dump(df_summary.to_dict(orient="records"), f, indent=2)
+        summary_rows = df_summary.to_dict(orient="records")
+
+    return {"seeds": list(seeds), "summary": summary_rows}

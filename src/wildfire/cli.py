@@ -11,6 +11,7 @@ from wildfire.pipeline import (
     run_alignment_pipeline,
     run_evaluate_pipeline,
     run_fetch_external_data,
+    run_multiseed_benchmark,
     run_prediction_pipeline,
     run_simulation_pipeline,
     run_training_pipeline,
@@ -70,6 +71,16 @@ def main() -> None:
     p_sim.add_argument("--downsample", type=int, default=16)
     p_sim.add_argument("--device", type=str, default=None)
 
+    p_ms = sub.add_parser("multiseed", help="Run multi-seed stability benchmark (mean +/- std)")
+    p_ms.add_argument("--config", type=str, default=None)
+    p_ms.add_argument("--seeds", type=str, default="42,123,777")
+    p_ms.add_argument("--models", type=str, default="all")
+    p_ms.add_argument("--synthetic", action="store_true")
+    p_ms.add_argument("--downsample", type=int, default=16)
+    p_ms.add_argument("--episodes", type=int, default=30)
+    p_ms.add_argument("--epochs", type=int, default=10)
+    p_ms.add_argument("--device", type=str, default=None)
+
     args = parser.parse_args()
 
     if args.command == "fetch-data":
@@ -124,6 +135,19 @@ def main() -> None:
             use_synthetic=args.synthetic,
             downsample=args.downsample,
             device=args.device,
+        )
+    elif args.command == "multiseed":
+        seed_tuple = tuple(int(s.strip()) for s in args.seeds.split(",") if s.strip())
+        model_list = [m.strip() for m in args.models.split(",") if m.strip()]
+        res = run_multiseed_benchmark(
+            config_path=args.config,
+            seeds=seed_tuple,
+            use_synthetic=args.synthetic,
+            downsample=args.downsample,
+            episodes=args.episodes,
+            epochs=args.epochs,
+            device=args.device,
+            models=model_list,
         )
     else:
         raise ValueError(f"Unsupported command: {args.command}")

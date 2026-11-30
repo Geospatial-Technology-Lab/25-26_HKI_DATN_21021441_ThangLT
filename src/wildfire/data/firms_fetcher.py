@@ -60,6 +60,33 @@ def fetch_open_meteo_wind_direction(
     }
 
 
+def fetch_nasa_firms_public_se_asia(
+    raster_path: Path,
+    save_path: Optional[Path] = None,
+    timeout: int = 30,
+) -> pd.DataFrame:
+    """
+    Keyless fallback fetching the public 7-day NASA FIRMS VIIRS SouthEast Asia feed
+    and filtering detections strictly to the study raster's WGS84 bounding box.
+    """
+    west, south, east, north = get_raster_wgs84_bbox(raster_path)
+    url = "https://firms.modaps.eosdis.nasa.gov/data/active_fire/suomi-npp-viirs-c2/csv/SUOMI_VIIRS_C2_SouthEast_Asia_7d.csv"
+    resp = requests.get(url, timeout=timeout)
+    resp.raise_for_status()
+    df = pd.read_csv(io.StringIO(resp.text))
+    if not df.empty and {"latitude", "longitude"}.issubset(df.columns):
+        df = df[
+            (df["longitude"] >= west)
+            & (df["longitude"] <= east)
+            & (df["latitude"] >= south)
+            & (df["latitude"] <= north)
+        ].reset_index(drop=True)
+    if save_path is not None and not df.empty:
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        df.to_csv(save_path, index=False)
+    return df
+
+
 def fetch_nasa_firms_csv(
     raster_path: Path,
     map_key: Optional[str] = None,
@@ -71,12 +98,10 @@ def fetch_nasa_firms_csv(
 ) -> pd.DataFrame:
     """
     Download active fire hotspots from NASA FIRMS API for the raster bounding box.
-    Requires a free NASA FIRMS MAP_KEY (https://firms.modaps.eosdis.nasa.gov/api/area/).
+    Uses MAP_KEY area API when provided, or falls back to the keyless 7-day SE Asia feed.
     """
     if not map_key:
-        raise ValueError(
-            "NASA FIRMS API requires a MAP_KEY. Set FIRMS_MAP_KEY env var or pass map_key explicitly."
-        )
+        return fetch_nasa_firms_public_se_asia(raster_path, save_path=save_path, timeout=timeout)
     west, south, east, north = get_raster_wgs84_bbox(raster_path)
     area = f"{west:.4f},{south:.4f},{east:.4f},{north:.4f}"
     date_part = f"/{date}" if date else ""

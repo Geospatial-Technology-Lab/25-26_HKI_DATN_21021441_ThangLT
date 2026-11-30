@@ -107,7 +107,7 @@ class TiledWildfirePredictor:
 
         @torch.no_grad()
         def _fn(tile_scaled: np.ndarray) -> np.ndarray:
-            ms_tile = build_multiscale_feature_map(tile_scaled, coarse_kernel=5)
+            ms_tile = build_multiscale_feature_map(tile_scaled)
             c_ms, h, w = ms_tile.shape
             # Keep unfolded windows on CPU to avoid 3GB+ VRAM spike & Windows WDDM TDR timeout
             xt_cpu = torch.from_numpy(ms_tile).float().unsqueeze(0)

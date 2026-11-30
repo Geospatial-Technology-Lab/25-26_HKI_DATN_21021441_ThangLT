@@ -13,6 +13,7 @@ import rasterio
 from rasterio.enums import Resampling
 from rasterio.transform import Affine
 from rasterio.warp import calculate_default_transform, reproject
+import requests
 import streamlit as st
 from streamlit_folium import st_folium
 
@@ -91,6 +92,8 @@ def _load_default_wind_deg() -> float:
 
 with st.sidebar:
     st.header("⚙️ Pipeline Controls")
+    exec_mode = st.radio("Execution Mode", ["Local Direct", "FastAPI HTTP"], horizontal=True)
+    api_url = st.text_input("FastAPI Base URL", value="http://127.0.0.1:8000", disabled=(exec_mode == "Local Direct"))
     use_synth = st.checkbox("Use Synthetic Demo Scene", value=False)
     downsample = st.slider("Real Raster Downsample Factor", min_value=4, max_value=32, value=8, step=4)
     selected_models = st.multiselect("Models to Train", ALL_MODELS, default=ALL_MODELS)
@@ -100,15 +103,32 @@ with st.sidebar:
 
     if st.button("🚀 Run Training & Export Pipeline", use_container_width=True):
         with st.spinner("Training selected models + Exporting COGs/GeoJSON/GIFs..."):
-            res = run_training_pipeline(
-                use_synthetic=use_synth,
-                downsample=downsample,
-                episodes=episodes,
-                epochs=epochs,
-                models=selected_models or ALL_MODELS,
-                resume=resume_train,
-            )
-        st.success(f"Completed! Test patches: {res['num_test_patches']}")
+            if exec_mode == "FastAPI HTTP":
+                resp = requests.post(
+                    f"{api_url.rstrip('/')}/api/v1/train",
+                    json={
+                        "use_synthetic": use_synth,
+                        "downsample": downsample,
+                        "episodes": episodes,
+                        "epochs": epochs,
+                        "models": selected_models or ALL_MODELS,
+                        "resume": resume_train,
+                    },
+                    timeout=15,
+                )
+                resp.raise_for_status()
+                job = resp.json()
+                st.info(f"Queued FastAPI job `{job['job_id']}` (`{job['status']}`). Poll `/api/v1/jobs/{job['job_id']}`.")
+            else:
+                res = run_training_pipeline(
+                    use_synthetic=use_synth,
+                    downsample=downsample,
+                    episodes=episodes,
+                    epochs=epochs,
+                    models=selected_models or ALL_MODELS,
+                    resume=resume_train,
+                )
+                st.success(f"Completed! Test patches: {res['num_test_patches']}")
 
     st.divider()
     st.subheader("🎯 Inference Only (No Retraining)")
@@ -116,12 +136,21 @@ with st.sidebar:
     if st.button("🗺️ Re-export Risk COG & GeoJSON", use_container_width=True):
         try:
             with st.spinner(f"Running tiled inference with {pred_model.upper()}..."):
-                pred_res = run_prediction_pipeline(
-                    model_name=pred_model,
-                    use_synthetic=use_synth,
-                    downsample=downsample,
-                )
-            st.success(f"Exported! Hotspots: {pred_res['num_hotspots']}")
+                if exec_mode == "FastAPI HTTP":
+                    r = requests.post(
+                        f"{api_url.rstrip('/')}/api/v1/predict",
+                        json={"model_name": pred_model, "use_synthetic": use_synth, "downsample": downsample},
+                        timeout=300,
+                    )
+                    r.raise_for_status()
+                    pred_res = r.json()
+                else:
+                    pred_res = run_prediction_pipeline(
+                        model_name=pred_model,
+                        use_synthetic=use_synth,
+                        downsample=downsample,
+                    )
+            st.success(f"Exported {pred_res['model'].upper()}! Calibrated threshold: {pred_res['threshold']:.3f}")
         except Exception as exc:
             st.error(f"Inference failed: {exc}")
 
@@ -130,7 +159,16 @@ with st.sidebar:
     firms_key = st.text_input("NASA FIRMS MAP_KEY (Optional)", type="password")
     if st.button("Fetch Open-Meteo Wind & FIRMS", use_container_width=True):
         try:
-            ext = run_fetch_external_data(firms_key=firms_key or None)
+            if exec_mode == "FastAPI HTTP":
+                r = requests.post(
+                    f"{api_url.rstrip('/')}/api/v1/fetch-data",
+                    json={"firms_key": firms_key or None},
+                    timeout=30,
+                )
+                r.raise_for_status()
+                ext = r.json()
+            else:
+                ext = run_fetch_external_data(firms_key=firms_key or None)
             st.json(ext)
         except Exception as exc:
             st.error(f"Fetch failed: {exc}")
@@ -255,6 +293,22 @@ with tab_gis:
     if panel_img.exists():
         st.image(str(panel_img), caption="Ground Truth vs Predicted Risk vs Error Overlay", use_container_width=True)
 
+    st.divider()
+    st.subheader("📥 Download GIS Products (COG GeoTIFFs & GeoJSON)")
+    bin_cog = out_dir / "products" / "wildfire_binary_cog.tif"
+    dl_cols = st.columns(4)
+    for col, (label, fpath, mime) in zip(
+        dl_cols,
+        [
+            ("⬇️ Risk COG (.tif)", risk_cog, "image/tiff"),
+            ("⬇️ Binary COG (.tif)", bin_cog, "image/tiff"),
+            ("⬇️ Confusion COG (.tif)", conf_cog, "image/tiff"),
+            ("⬇️ Hotspots (.geojson)", gj_path, "application/geo+json"),
+        ],
+    ):
+        if fpath.exists():
+            col.download_button(label, data=fpath.read_bytes(), file_name=fpath.name, mime=mime, use_container_width=True)
+
 with tab_bench:
     st.subheader("Spatial-Test Model Comparison (Zero Geographic Leakage)")
     bench_csv = out_dir / "benchmark_summary.csv"
@@ -283,6 +337,12 @@ with tab_bench:
         st.subheader("Active UAV Patrol Efficiency KPIs (100-Step Flight Budget)")
         df_p = pd.read_csv(patrol_csv)
         st.dataframe(df_p, use_container_width=True)
+
+    multiseed_csv = out_dir / "multiseed_summary.csv"
+    if multiseed_csv.exists():
+        st.divider()
+        st.subheader("Multi-Seed Stability Benchmark (Mean ± Std across Seeds)")
+        st.dataframe(pd.read_csv(multiseed_csv), use_container_width=True)
 
 with tab_sim:
     st.subheader("Interactive Dynamic Fire Spread & DRL UAV Patrol Animations")

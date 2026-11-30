@@ -209,6 +209,21 @@ class BaseDRLAgent:
             torch.as_tensor(dones, dtype=torch.float32, device=self.device),
         )
 
+    @staticmethod
+    def _aux_det_ce(
+        det_logits: torch.Tensor,
+        det_acts: torch.Tensor,
+        det_rewards: torch.Tensor,
+        pos_weight: float = 3.5,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Class-weighted detection CE on freshly evaluated cells + binary mask of fresh cells."""
+        fresh = det_rewards.abs() > 0.01
+        if not fresh.any():
+            return det_logits.sum() * 0.0, fresh.float()
+        y_fire = (((det_acts == 1) & (det_rewards > 0.0)) | ((det_acts == 0) & (det_rewards < -0.6))).long()
+        w = torch.tensor([1.0, float(pos_weight)], device=det_logits.device, dtype=det_logits.dtype)
+        return F.cross_entropy(det_logits[fresh], y_fire[fresh], weight=w), fresh.float()
+
     def select_action(
         self, state: np.ndarray, deterministic: bool = False, nav_mask: Optional[np.ndarray] = None
     ) -> Tuple[Tuple[int, int], np.ndarray, np.ndarray]:
@@ -259,7 +274,7 @@ class PPOAgent(BaseDRLAgent):
         clip_range: float = 0.2,
         entropy_coeff: float = 0.015,
         value_coeff: float = 0.5,
-        epochs: int = 4,
+        epochs: int = 6,
         batch_size: int = 256,
         **kwargs,
     ) -> None:
@@ -406,14 +421,19 @@ class PPOAgent(BaseDRLAgent):
                     n_ratio * d["b_nadv"][idx],
                     torch.clamp(n_ratio, 1 - self.clip_range, 1 + self.clip_range) * d["b_nadv"][idx],
                 ).mean()
-                d_pi = -torch.min(
+                aux_det, fresh = self._aux_det_ce(dl, d["b_da"][idx], d["b_dret"][idx], pos_weight=3.5)
+                fresh_denom = fresh.sum().clamp_min(1.0)
+                d_pi_vec = -torch.min(
                     d_ratio * d["b_dadv"][idx],
                     torch.clamp(d_ratio, 1 - self.clip_range, 1 + self.clip_range) * d["b_dadv"][idx],
-                ).mean()
+                )
+                d_pi = (d_pi_vec * fresh).sum() / fresh_denom
 
-                v_loss = F.mse_loss(nv, d["b_nret"][idx]) + F.mse_loss(dv, d["b_dret"][idx])
-                ent = n_dist.entropy().mean() + d_dist.entropy().mean()
-                loss = n_pi + 2.0 * d_pi + self.value_coeff * v_loss - self.entropy_coeff * ent
+                v_loss_nav = F.mse_loss(nv, d["b_nret"][idx])
+                v_loss_det = (((dv - d["b_dret"][idx]) ** 2) * fresh).sum() / fresh_denom
+                v_loss = v_loss_nav + v_loss_det
+                ent = n_dist.entropy().mean() + (d_dist.entropy() * fresh).sum() / fresh_denom
+                loss = n_pi + 1.5 * d_pi + 0.85 * aux_det + self.value_coeff * v_loss - self.entropy_coeff * ent
 
                 self.opt.zero_grad()
                 loss.backward()
@@ -472,11 +492,13 @@ class A3CAgent(PPOAgent):
                 nl = nl.masked_fill(~d["b_nmask"][idx], -1e9)
             n_dist = Categorical(logits=nl)
             d_dist = Categorical(logits=dl)
+            aux_det, fresh = self._aux_det_ce(dl, d["b_da"][idx], d["b_dret"][idx], pos_weight=3.5)
+            fresh_denom = fresh.sum().clamp_min(1.0)
             n_pi = -(n_dist.log_prob(d["b_na"][idx]) * d["b_nadv"][idx]).mean()
-            d_pi = -(d_dist.log_prob(d["b_da"][idx]) * d["b_dadv"][idx]).mean()
-            v_loss = F.mse_loss(nv, d["b_nret"][idx]) + F.mse_loss(dv, d["b_dret"][idx])
-            ent = n_dist.entropy().mean() + d_dist.entropy().mean()
-            loss = n_pi + 2.0 * d_pi + self.value_coeff * v_loss - self.entropy_coeff * ent
+            d_pi = -((d_dist.log_prob(d["b_da"][idx]) * d["b_dadv"][idx]) * fresh).sum() / fresh_denom
+            v_loss = F.mse_loss(nv, d["b_nret"][idx]) + (((dv - d["b_dret"][idx]) ** 2) * fresh).sum() / fresh_denom
+            ent = n_dist.entropy().mean() + (d_dist.entropy() * fresh).sum() / fresh_denom
+            loss = n_pi + 1.5 * d_pi + 0.60 * aux_det + self.value_coeff * v_loss - self.entropy_coeff * ent
 
             self.opt.zero_grad()
             loss.backward()
@@ -523,7 +545,7 @@ class DiscreteSACAgent(BaseDRLAgent):
         self.q_opt = optim.AdamW(list(self.q1.parameters()) + list(self.q2.parameters()), lr=lr)
 
         self.target_ent_nav = 0.5 * float(np.log(4))
-        self.target_ent_det = 0.35 * float(np.log(2))
+        self.target_ent_det = 0.25 * float(np.log(2))
         self.log_alpha_nav = torch.tensor([-1.5], requires_grad=True, device=self.device)
         self.log_alpha_det = torch.tensor([-2.0], requires_grad=True, device=self.device)
         self.alpha_opt = optim.Adam([self.log_alpha_nav, self.log_alpha_det], lr=lr)
@@ -623,7 +645,8 @@ class DiscreteSACAgent(BaseDRLAgent):
 
             pi_n = (n_probs * (alpha_n * n_lp - qn_min)).sum(dim=-1).mean()
             pi_d = (d_probs * (alpha_d * d_lp - qd_min)).sum(dim=-1).mean()
-            pi_loss = pi_n + 2.0 * pi_d
+            aux_det, _ = self._aux_det_ce(dl, da_t, dr_t, pos_weight=3.0)
+            pi_loss = pi_n + 2.0 * pi_d + 0.45 * aux_det
 
             self.policy_opt.zero_grad()
             pi_loss.backward()

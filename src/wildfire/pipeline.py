@@ -31,7 +31,7 @@ from wildfire.inference.exporters import (
     extract_hotspots_geojson,
 )
 from wildfire.inference.tiled_predictor import TiledWildfirePredictor
-from wildfire.training.evaluator import evaluate_all_models
+from wildfire.training.evaluator import evaluate_all_models, evaluate_patrol_kpis
 from wildfire.training.trainer import (
     load_trained_models,
     train_drl_model,
@@ -253,6 +253,14 @@ def run_training_pipeline(
         device=device,
         output_dir=out_dir,
     )
+    df_patrol = evaluate_patrol_kpis(
+        test_patches=eval_patches,
+        models_bundle=models_bundle,
+        obs_patch=int(cfg["data"]["obs_patch_size"]),
+        device=device,
+        seed=int(cfg["project"]["seed"]),
+        output_dir=out_dir,
+    )
     if not df_bench.empty:
         plot_benchmark_comparison(df_bench, out_dir / "visuals" / "benchmark_comparison.png")
 
@@ -316,6 +324,7 @@ def run_training_pipeline(
         "trained_models": sorted(selected),
         "resume": resume,
         "benchmark": df_bench.to_dict(orient="records") if not df_bench.empty else [],
+        "patrol_kpis": df_patrol.to_dict(orient="records") if not df_patrol.empty else [],
         "num_train_patches": len(train_patches),
         "num_val_patches": len(val_patches),
         "num_test_patches": len(test_patches),
@@ -511,6 +520,14 @@ def run_evaluate_pipeline(
         device=device,
         output_dir=out_dir,
     )
+    df_patrol = evaluate_patrol_kpis(
+        test_patches=eval_patches,
+        models_bundle=models_bundle,
+        obs_patch=int(cfg["data"]["obs_patch_size"]),
+        device=device,
+        seed=int(cfg["project"]["seed"]),
+        output_dir=out_dir,
+    )
     if not df_bench.empty:
         plot_benchmark_comparison(df_bench, out_dir / "visuals" / "benchmark_comparison.png")
     plot_drl_training_curves(out_dir, out_dir / "visuals" / "drl_training_curves.png")
@@ -527,7 +544,10 @@ def run_evaluate_pipeline(
             out_dir / "visuals" / "drl_feature_saliency.png",
             device=device,
         )
-    return {"benchmark": df_bench.to_dict(orient="records") if not df_bench.empty else []}
+    return {
+        "benchmark": df_bench.to_dict(orient="records") if not df_bench.empty else [],
+        "patrol_kpis": df_patrol.to_dict(orient="records") if not df_patrol.empty else [],
+    }
 
 
 def run_prediction_pipeline(

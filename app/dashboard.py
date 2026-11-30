@@ -277,6 +277,13 @@ with tab_bench:
     else:
         st.info("No benchmark results yet.")
 
+    patrol_csv = out_dir / "patrol_kpis.csv"
+    if patrol_csv.exists():
+        st.divider()
+        st.subheader("Active UAV Patrol Efficiency KPIs (100-Step Flight Budget)")
+        df_p = pd.read_csv(patrol_csv)
+        st.dataframe(df_p, use_container_width=True)
+
 with tab_sim:
     st.subheader("Interactive Dynamic Fire Spread & DRL UAV Patrol Animations")
     col_l, col_r = st.columns([1, 2])

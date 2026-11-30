@@ -98,18 +98,28 @@ This platform evolves an original DRL-based wildfire detection thesis into a **c
 
 ## 📊 Spatial Test Benchmark
 
-Evaluated on **32,898 spatially held-out test pixels** (non-overlapping geographic blocks, zero data leakage).
+Evaluated on **453,547 spatially held-out test pixels** (`--downsample 8`, `118` non-overlapping geographic test patches, zero data leakage).
 
 | Model | Type | ROC-AUC | PR-AUC | F1 | Recall | IoU | Brier |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **SAC** ⭐ | DRL · Off-policy | 0.9171 | 0.6188 | **0.6280** | **0.6437** | **0.4577** | 0.1168 |
-| **ResUNet** | CNN Segmentation | **0.9222** | **0.6305** | 0.5990 | 0.5469 | 0.4275 | **0.0891** |
-| **DQN** | DRL · Off-policy | 0.9037 | 0.5724 | 0.5706 | 0.5257 | 0.3992 | 0.1306 |
-| **A3C** | DRL · On-policy | 0.8732 | 0.5110 | 0.5017 | 0.5142 | 0.3348 | 0.1458 |
-| **PPO** | DRL · On-policy | 0.8720 | 0.4642 | 0.4682 | 0.4586 | 0.3056 | 0.1815 |
-| **LightGBM** | Gradient Boosting | 0.8358 | 0.4771 | 0.3956 | 0.3358 | 0.2466 | 0.1121 |
+| **DQN** ⭐ | DRL · Off-policy | 0.9056 | **0.6053** | 0.5196 | 0.4307 | 0.3510 | 0.1311 |
+| **A3C** ⭐ | DRL · On-policy | 0.9168 | 0.5872 | **0.6114** | **0.7255** | **0.4403** | 0.1412 |
+| **ResUNet** | CNN Segmentation | **0.9222** | 0.5745 | 0.5762 | 0.6012 | 0.4047 | **0.0837** |
+| **SAC** | DRL · Off-policy | 0.9186 | 0.5618 | 0.5008 | 0.4291 | 0.3340 | 0.1304 |
+| **PPO** | DRL · On-policy | 0.8929 | 0.4648 | 0.2691 | 0.1793 | 0.1555 | 0.1396 |
+| **LightGBM** | Gradient Boosting | 0.8774 | 0.4275 | 0.3968 | 0.3683 | 0.2475 | 0.1130 |
 
-> **SAC outperforms ResUNet on F1 (+2.9 pp), Recall (+9.7 pp), and IoU (+3.0 pp)** while operating as an active UAV patrol agent — not a pixel-level segmentation network.
+> **Both `DQN` (`PR-AUC 0.6053`) and `A3C` (`F1 0.6114`, `Recall 0.7255`, `IoU 0.4403`, `PR-AUC 0.5872`) outperform `ResUNet` (`PR-AUC 0.5745`, `F1 0.5762`)** using the Dual-Stream Encoder & Stratified Replay.
+
+### 🛸 Active UAV Patrol Efficiency (`100`-Step Budget, `6` Spatial Test Episodes)
+
+| Agent | Discovery Rate | Patrol Precision | First Fire Step | Unique Coverage |
+| :--- | :---: | :---: | :---: | :---: |
+| **DQN** ⭐ | **3.47%** (~8.6× Random) | **93.57%** | 4.17 | 1.00 |
+| **SAC** | 2.54% (~6.3× Random) | 89.06% | 5.33 | 1.01 |
+| **A3C** | 2.11% (~5.3× Random) | 56.55% | **2.33** | 1.01 |
+| **RandomWalk** | 0.40% | 54.24% | 6.67 | 0.96 |
+| **PPO** | 0.29% | 48.85% | 66.83 | 1.01 |
 
 ---
 
@@ -127,12 +137,12 @@ Evaluated on **32,898 spatially held-out test pixels** (non-overlapping geograph
 ### 🤖 DRL Agents
 | Agent | Architecture | Key Features |
 | :--- | :--- | :--- |
-| **SAC** | Discrete-SAC | Double-Q, dense spatial warm-start, 27-ch multi-scale obs |
-| **DQN** | Dueling-Double-DQN | PER, dense warm-start, ICM curiosity |
-| **PPO** | PPO-Clip | GroupNorm (batch=1 safe), CBAM attention |
-| **A3C** | Async Actor-Critic | Multi-worker, GroupNorm, ICM |
+| **SAC** | Discrete-SAC | Dual-Stream Encoder, Double-Q, `StratifiedReplayBuffer`, Temperature Calibration |
+| **DQN** | Dueling-Double-DQN | Dual-Stream Encoder, `StratifiedReplayBuffer`, ICM curiosity, Temperature Calibration |
+| **PPO** | PPO-Clip | Dual-Stream Encoder, Masked `nav_masks` GAE updates, GroupNorm, CBAM attention |
+| **A3C** | Sync Actor-Critic | Dual-Stream Encoder, Masked `nav_masks` advantage updates, GroupNorm, ICM |
 
-> All agents use a **factored `(nav, det)` action head**: navigation head selects the next cell; detection head classifies it as fire/no-fire. Observation is a **27-channel multi-scale tensor**: 12 local `11×11` + 12 regional `55×55` context + 3 memory maps (visited, fire, scouted).
+> All agents use a **Dual-Stream Factored `(nav, det)` Architecture**: `det_head` consumes only static `24`-channel multi-scale terrain/weather layers (invariant between RL patrol and full-raster inference), while `nav_head` fuses environment embeddings with `PatrolMemoryEncoder` over the `3` dynamic patrol memory planes (`visited`, `predictions`, `budget`).
 
 ### 🗺️ GIS Outputs
 | File | Type | Description |
@@ -326,6 +336,7 @@ python -m uvicorn api.main:app --host 127.0.0.1 --port 8000
 | `GET` | `/health` | Service health check |
 | `GET` | `/api/v1/models` | List configured model names |
 | `GET` | `/api/v1/benchmark` | Retrieve latest benchmark results |
+| `GET` | `/api/v1/patrol-kpis` | Retrieve Active UAV Patrol efficiency KPIs |
 | `GET` | `/api/v1/hotspots` | GeoJSON FeatureCollection of predicted hotspots |
 | `GET` | `/api/v1/firms` | GeoJSON FeatureCollection of NASA FIRMS points |
 | `GET` | `/api/v1/wind` | Prevailing wind direction & speed metadata |

@@ -224,6 +224,9 @@ def train_drl_model(
         in_channels=in_channels,
         device=device,
         gamma=float(drl_cfg.get("gamma", 0.99)),
+        gae_lambda=float(drl_cfg.get("gae_lambda", 0.95)),
+        entropy_coeff=float(drl_cfg.get("entropy_coeff", 0.02)),
+        value_coeff=float(drl_cfg.get("value_coeff", 0.5)),
         lr=float(drl_cfg.get("lr", 4e-4)),
         use_icm=bool(drl_cfg.get("use_icm", True)),
         icm_beta=float(drl_cfg.get("icm_beta", 0.2)),
@@ -258,8 +261,8 @@ def train_drl_model(
     val_mask_flat = np.concatenate([p.valid_mask.ravel() for p in val_src[:6]])
 
     for rnd in range(1, rounds + 1):
-        s_buf, ns_buf, na_buf, da_buf, nlp_buf, dlp_buf, nv_buf, dv_buf, r_buf, dr_buf, d_buf = (
-            [], [], [], [], [], [], [], [], [], [], []
+        s_buf, ns_buf, na_buf, da_buf, nm_buf, nlp_buf, dlp_buf, nv_buf, dv_buf, r_buf, dr_buf, d_buf = (
+            [], [], [], [], [], [], [], [], [], [], [], []
         )
         round_rew = 0.0
 
@@ -278,6 +281,7 @@ def train_drl_model(
                 ns_buf.append(next_obs)
                 na_buf.append(navs)
                 da_buf.append(dets)
+                nm_buf.append(nav_masks)
                 nlp_buf.append(nlps)
                 dlp_buf.append(dlps)
                 nv_buf.append(nvs)
@@ -297,6 +301,7 @@ def train_drl_model(
                     "next_states": np.stack(ns_buf),
                     "nav_acts": np.stack(na_buf),
                     "det_acts": np.stack(da_buf),
+                    "nav_masks": np.stack(nm_buf),
                     "nav_lps": np.stack(nlp_buf),
                     "det_lps": np.stack(dlp_buf),
                     "nav_vals": np.stack(nv_buf),
@@ -331,7 +336,12 @@ def train_drl_model(
     writer.close()
     agent.load(ckpt_dir / "best.pt")
 
-    y_val_true, y_val_prob = evaluate_drl_on_patches(agent, val_src[:8], obs_patch=obs_patch, device=device)
+    # Fit Validation Temperature Scaling once to calibrate Brier score & threshold stability
+    agent.temperature, y_val_true, y_val_prob = _calibrate_drl_temperature(
+        agent, val_src[:8], obs_patch=obs_patch, device=device
+    )
+    agent.save(ckpt_dir / "best.pt")
+
     val_mask_8 = np.concatenate([p.valid_mask.ravel() for p in val_src[:8]])
     best_th = find_optimal_threshold(y_val_true[val_mask_8], y_val_prob[val_mask_8])
 
@@ -341,6 +351,7 @@ def train_drl_model(
                 "algorithm": algorithm,
                 "rounds": rounds,
                 "transitions_total": int(rounds * num_envs * rollout_steps),
+                "temperature": float(agent.temperature),
                 "best_val_score": float(best_val_score),
                 "best_threshold": float(best_th),
                 "rewards_history": rewards_history,
@@ -353,20 +364,21 @@ def train_drl_model(
 
 
 @torch.no_grad()
-def evaluate_drl_on_patches(
+def _collect_drl_outputs(
     agent: BaseDRLAgent,
     patches: List[PatchSample],
     obs_patch: int = 11,
     device: str = "cpu",
     batch_size: int = 1024,
+    return_logits: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Fast unfold-based multi-scale evaluation for factored DRL agents."""
+    """Run unfolded multi-scale inference across patches, returning probabilities or raw logits."""
     half = obs_patch // 2
-    all_true, all_prob = [], []
+    all_true, all_out = [], []
 
     for p in patches:
         ms_stack = build_multiscale_feature_map(p.features, coarse_kernel=5)
-        x = torch.from_numpy(ms_stack).float().unsqueeze(0).to(device)  # [1, 2C, H, W]
+        x = torch.from_numpy(ms_stack).float().unsqueeze(0).to(device)
         padded = torch.nn.functional.pad(x, (half, half, half, half), mode="replicate")
         unfolded = padded.unfold(2, obs_patch, 1).unfold(3, obs_patch, 1)
         c_ms, h, w = ms_stack.shape
@@ -379,13 +391,56 @@ def evaluate_drl_on_patches(
                 state_planes[:, 2].fill_(1.0)
             windows = torch.cat([windows, state_planes], dim=1)
 
-        probs_out = []
+        out_chunks = []
         for i in range(0, windows.shape[0], batch_size):
-            probs_out.append(agent.predict_fire_prob(windows[i : i + batch_size]).cpu().numpy())
-        all_prob.append(np.concatenate(probs_out))
+            chunk = windows[i : i + batch_size]
+            res = agent.predict_det_logits(chunk) if return_logits else agent.predict_fire_prob(chunk)
+            out_chunks.append(res.cpu().numpy())
+        all_out.append(np.concatenate(out_chunks, axis=0))
         all_true.append(p.target.ravel())
 
-    return np.concatenate(all_true), np.concatenate(all_prob)
+    return np.concatenate(all_true), np.concatenate(all_out, axis=0)
+
+
+def _calibrate_drl_temperature(
+    agent: BaseDRLAgent,
+    val_patches: List[PatchSample],
+    obs_patch: int = 11,
+    device: str = "cpu",
+) -> Tuple[float, np.ndarray, np.ndarray]:
+    """Minimize validation NLL over scalar temperature T and return calibrated probabilities."""
+    y_true, logits_all = _collect_drl_outputs(
+        agent, val_patches, obs_patch=obs_patch, device=device, return_logits=True
+    )
+    mask = np.concatenate([p.valid_mask.ravel() for p in val_patches])
+    y_bin = (y_true[mask] > 0.5).astype(np.int64)
+    best_t = 1.0
+    if len(np.unique(y_bin)) >= 2:
+        logits_m = torch.from_numpy(logits_all[mask]).float()
+        targets_m = torch.from_numpy(y_bin).long()
+        best_nll = float("inf")
+        for temp in np.linspace(0.4, 3.0, 27):
+            nll = float(torch.nn.functional.cross_entropy(logits_m / float(temp), targets_m).item())
+            if nll < best_nll:
+                best_nll = nll
+                best_t = float(temp)
+
+    probs = torch.softmax(torch.from_numpy(logits_all).float() / best_t, dim=-1)[:, 1].numpy()
+    return best_t, y_true, probs
+
+
+@torch.no_grad()
+def evaluate_drl_on_patches(
+    agent: BaseDRLAgent,
+    patches: List[PatchSample],
+    obs_patch: int = 11,
+    device: str = "cpu",
+    batch_size: int = 1024,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Fast unfold-based multi-scale evaluation for factored DRL agents."""
+    return _collect_drl_outputs(
+        agent, patches, obs_patch=obs_patch, device=device, batch_size=batch_size, return_logits=False
+    )
 
 
 def load_trained_models(

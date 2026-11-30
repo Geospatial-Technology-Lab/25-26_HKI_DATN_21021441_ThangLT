@@ -100,6 +100,16 @@ def get_benchmark() -> dict:
         return {"benchmark": json.load(f)}
 
 
+@app.get("/api/v1/patrol-kpis")
+def get_patrol_kpis() -> dict:
+    paths = PlatformPaths()
+    kpi_file = paths.output_dir / "patrol_kpis.json"
+    if not kpi_file.exists():
+        return {"patrol_kpis": [], "message": "No patrol KPIs found yet. Trigger /api/v1/train first."}
+    with open(kpi_file, "r", encoding="utf-8") as f:
+        return {"patrol_kpis": json.load(f)}
+
+
 @app.get("/api/v1/hotspots")
 def get_hotspots() -> dict:
     paths = PlatformPaths()

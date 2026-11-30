@@ -14,11 +14,84 @@ import torch.nn.functional as F
 import torch.optim as optim
 from torch.distributions import Categorical
 
-from wildfire.models.backbones import CNNIntrinsicCuriosity, SpatialEncoder
+from wildfire.models.backbones import (
+    CNNIntrinsicCuriosity,
+    PatrolMemoryEncoder,
+    SpatialEncoder,
+)
 
 
-class FactoredActorCriticNet(nn.Module):
-    """Shared SpatialEncoder with factored Navigation (4), Fire Detection (2), and Value heads."""
+class StratifiedReplayBuffer:
+    """Off-policy replay buffer balancing rare fire/hard-negative events with background pixels."""
+
+    def __init__(self, capacity: int = 80_000, pos_ratio: float = 0.4) -> None:
+        self.pos_ratio = float(pos_ratio)
+        self.pos_buf: deque = deque(maxlen=max(1, capacity // 2))
+        self.neg_buf: deque = deque(maxlen=max(1, capacity))
+
+    def append(self, transition: tuple, is_priority: bool) -> None:
+        if is_priority:
+            self.pos_buf.append(transition)
+        else:
+            self.neg_buf.append(transition)
+
+    def sample(self, batch_size: int) -> list:
+        n_pos = min(len(self.pos_buf), int(round(batch_size * self.pos_ratio)))
+        n_neg = min(len(self.neg_buf), batch_size - n_pos)
+        rem = batch_size - n_pos - n_neg
+        if rem > 0 and len(self.pos_buf) > n_pos:
+            extra = min(len(self.pos_buf) - n_pos, rem)
+            n_pos += extra
+            rem -= extra
+        if rem > 0 and len(self.neg_buf) > n_neg:
+            n_neg += min(len(self.neg_buf) - n_neg, rem)
+        batch = []
+        if n_pos > 0:
+            batch.extend(random.sample(self.pos_buf, n_pos))
+        if n_neg > 0:
+            batch.extend(random.sample(self.neg_buf, n_neg))
+        random.shuffle(batch)
+        return batch
+
+    def __len__(self) -> int:
+        return len(self.pos_buf) + len(self.neg_buf)
+
+
+class _DualStreamBase(nn.Module):
+    """Splits static multi-scale terrain features (env) from dynamic patrol memory planes."""
+
+    def __init__(
+        self,
+        in_channels: int,
+        hidden_dim: int = 192,
+        norm_type: str = "group",
+        use_attention: bool = True,
+        mem_dim: int = 48,
+    ) -> None:
+        super().__init__()
+        self.mem_channels = 3 if in_channels > 6 else 0
+        self.env_channels = in_channels - self.mem_channels
+        self.encoder = SpatialEncoder(
+            self.env_channels, hidden_dim, norm_type=norm_type, use_attention=use_attention
+        )
+        self.mem_encoder = (
+            PatrolMemoryEncoder(self.mem_channels, out_dim=mem_dim) if self.mem_channels > 0 else None
+        )
+        self.nav_in_dim = hidden_dim + (mem_dim if self.mem_encoder is not None else 0)
+        self.det_in_dim = hidden_dim
+
+    def _encode_streams(self, state: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        env_feat = self.encoder(state[:, : self.env_channels])
+        if self.mem_encoder is not None:
+            mem_feat = self.mem_encoder(state[:, self.env_channels :])
+            nav_feat = torch.cat([env_feat, mem_feat], dim=-1)
+        else:
+            nav_feat = env_feat
+        return nav_feat, env_feat
+
+
+class FactoredActorCriticNet(_DualStreamBase):
+    """Dual-Stream SpatialEncoder with patrol-invariant Detection head and memory-aware Navigation head."""
 
     def __init__(
         self,
@@ -27,27 +100,26 @@ class FactoredActorCriticNet(nn.Module):
         norm_type: str = "group",
         use_attention: bool = True,
     ) -> None:
-        super().__init__()
-        self.encoder = SpatialEncoder(in_channels, hidden_dim, norm_type=norm_type, use_attention=use_attention)
-        self.nav_head = nn.Sequential(nn.Linear(hidden_dim, 96), nn.SiLU(), nn.Linear(96, 4))
-        self.det_head = nn.Sequential(nn.Linear(hidden_dim, 96), nn.SiLU(), nn.Linear(96, 2))
-        self.nav_val_head = nn.Sequential(nn.Linear(hidden_dim, 96), nn.SiLU(), nn.Linear(96, 1))
-        self.det_val_head = nn.Sequential(nn.Linear(hidden_dim, 64), nn.SiLU(), nn.Linear(64, 1))
+        super().__init__(in_channels, hidden_dim=hidden_dim, norm_type=norm_type, use_attention=use_attention)
+        self.nav_head = nn.Sequential(nn.Linear(self.nav_in_dim, 96), nn.SiLU(), nn.Linear(96, 4))
+        self.det_head = nn.Sequential(nn.Linear(self.det_in_dim, 96), nn.SiLU(), nn.Linear(96, 2))
+        self.nav_val_head = nn.Sequential(nn.Linear(self.nav_in_dim, 96), nn.SiLU(), nn.Linear(96, 1))
+        self.det_val_head = nn.Sequential(nn.Linear(self.det_in_dim, 64), nn.SiLU(), nn.Linear(64, 1))
 
     def forward(
         self, state: torch.Tensor
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        feat = self.encoder(state)
+        nav_feat, det_feat = self._encode_streams(state)
         return (
-            self.nav_head(feat),
-            self.det_head(feat),
-            self.nav_val_head(feat).squeeze(-1),
-            self.det_val_head(feat).squeeze(-1),
+            self.nav_head(nav_feat),
+            self.det_head(det_feat),
+            self.nav_val_head(nav_feat).squeeze(-1),
+            self.det_val_head(det_feat).squeeze(-1),
         )
 
 
-class FactoredDuelingQNet(nn.Module):
-    """Dueling Q-Network with factored Navigation Q(s, 4) and Detection Q(s, 2) heads."""
+class FactoredDuelingQNet(_DualStreamBase):
+    """Dual-Stream Dueling Q-Network with patrol-invariant Detection Q(s, 2) and memory-aware Navigation Q(s, 4)."""
 
     def __init__(
         self,
@@ -56,17 +128,16 @@ class FactoredDuelingQNet(nn.Module):
         norm_type: str = "group",
         use_attention: bool = True,
     ) -> None:
-        super().__init__()
-        self.encoder = SpatialEncoder(in_channels, hidden_dim, norm_type=norm_type, use_attention=use_attention)
-        self.nav_val = nn.Sequential(nn.Linear(hidden_dim, 96), nn.SiLU(), nn.Linear(96, 1))
-        self.nav_adv = nn.Sequential(nn.Linear(hidden_dim, 96), nn.SiLU(), nn.Linear(96, 4))
-        self.det_val = nn.Sequential(nn.Linear(hidden_dim, 64), nn.SiLU(), nn.Linear(64, 1))
-        self.det_adv = nn.Sequential(nn.Linear(hidden_dim, 64), nn.SiLU(), nn.Linear(64, 2))
+        super().__init__(in_channels, hidden_dim=hidden_dim, norm_type=norm_type, use_attention=use_attention)
+        self.nav_val = nn.Sequential(nn.Linear(self.nav_in_dim, 96), nn.SiLU(), nn.Linear(96, 1))
+        self.nav_adv = nn.Sequential(nn.Linear(self.nav_in_dim, 96), nn.SiLU(), nn.Linear(96, 4))
+        self.det_val = nn.Sequential(nn.Linear(self.det_in_dim, 64), nn.SiLU(), nn.Linear(64, 1))
+        self.det_adv = nn.Sequential(nn.Linear(self.det_in_dim, 64), nn.SiLU(), nn.Linear(64, 2))
 
     def forward(self, state: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        feat = self.encoder(state)
-        nv, na = self.nav_val(feat), self.nav_adv(feat)
-        dv, da = self.det_val(feat), self.det_adv(feat)
+        nav_feat, det_feat = self._encode_streams(state)
+        nv, na = self.nav_val(nav_feat), self.nav_adv(nav_feat)
+        dv, da = self.det_val(det_feat), self.det_adv(det_feat)
         q_nav = nv + (na - na.mean(dim=-1, keepdim=True))
         q_det = dv + (da - da.mean(dim=-1, keepdim=True))
         return q_nav, q_det
@@ -88,6 +159,7 @@ class BaseDRLAgent:
         intrinsic_scale: float = 0.01,
         norm_type: str = "group",
         use_attention: bool = True,
+        **_unused,
     ) -> None:
         self.in_channels = in_channels
         self.action_size = action_size
@@ -98,6 +170,7 @@ class BaseDRLAgent:
         self.intrinsic_scale = intrinsic_scale
         self.norm_type = norm_type
         self.use_attention = use_attention
+        self.temperature: float = 1.0
 
         self.icm: Optional[CNNIntrinsicCuriosity] = None
         self.icm_opt: Optional[optim.Optimizer] = None
@@ -124,6 +197,18 @@ class BaseDRLAgent:
         self.icm_opt.step()
         return float(loss.item())
 
+    def _batch_to_tensors(self, batch: list) -> Tuple[torch.Tensor, ...]:
+        states, navs, dets, rewards, det_rewards, next_states, dones = zip(*batch)
+        return (
+            torch.as_tensor(np.array(states), dtype=torch.float32, device=self.device),
+            torch.as_tensor(np.array(next_states), dtype=torch.float32, device=self.device),
+            torch.as_tensor(navs, dtype=torch.long, device=self.device),
+            torch.as_tensor(dets, dtype=torch.long, device=self.device),
+            torch.as_tensor(rewards, dtype=torch.float32, device=self.device),
+            torch.as_tensor(det_rewards, dtype=torch.float32, device=self.device),
+            torch.as_tensor(dones, dtype=torch.float32, device=self.device),
+        )
+
     def select_action(
         self, state: np.ndarray, deterministic: bool = False, nav_mask: Optional[np.ndarray] = None
     ) -> Tuple[Tuple[int, int], np.ndarray, np.ndarray]:
@@ -144,9 +229,15 @@ class BaseDRLAgent:
         raise NotImplementedError
 
     @torch.no_grad()
-    def predict_fire_prob(self, states: torch.Tensor) -> torch.Tensor:
-        """Return calibrated fire probability P(det=1 | s) in [0, 1] of shape [B]."""
+    def predict_det_logits(self, states: torch.Tensor) -> torch.Tensor:
+        """Return raw detection logits [B, 2] for validation temperature calibration."""
         raise NotImplementedError
+
+    @torch.no_grad()
+    def predict_fire_prob(self, states: torch.Tensor) -> torch.Tensor:
+        """Return temperature-calibrated fire probability P(det=1 | s) in [0, 1] of shape [B]."""
+        logits = self.predict_det_logits(states)
+        return F.softmax(logits / max(float(self.temperature), 1e-3), dim=-1)[:, 1]
 
     def save(self, path: Path) -> None:
         raise NotImplementedError
@@ -226,20 +317,23 @@ class PPOAgent(BaseDRLAgent):
             det_probs.cpu().numpy(),
         )
 
-    def update_rollout(self, rollout: dict) -> Dict[str, float]:
-        """Update PPO on vectorized rollout tensor [T, N, ...]."""
-        self.net.train()
-        states = torch.as_tensor(rollout["states"], dtype=torch.float32, device=self.device)       # [T, N, C, H, W]
+    def _prepare_rollout(self, rollout: dict) -> dict:
+        """Compute GAE advantages and flattened tensors (with optional nav_masks) for on-policy updates."""
+        states = torch.as_tensor(rollout["states"], dtype=torch.float32, device=self.device)
         next_states = torch.as_tensor(rollout["next_states"], dtype=torch.float32, device=self.device)
-        nav_acts = torch.as_tensor(rollout["nav_acts"], dtype=torch.long, device=self.device)     # [T, N]
+        nav_acts = torch.as_tensor(rollout["nav_acts"], dtype=torch.long, device=self.device)
         det_acts = torch.as_tensor(rollout["det_acts"], dtype=torch.long, device=self.device)
-        old_nav_lp = torch.as_tensor(rollout["nav_lps"], dtype=torch.float32, device=self.device)
-        old_det_lp = torch.as_tensor(rollout["det_lps"], dtype=torch.float32, device=self.device)
-        rewards = torch.as_tensor(rollout["rewards"], dtype=torch.float32, device=self.device)    # [T, N]
+        rewards = torch.as_tensor(rollout["rewards"], dtype=torch.float32, device=self.device)
         det_rewards = torch.as_tensor(rollout["det_rewards"], dtype=torch.float32, device=self.device)
         dones = torch.as_tensor(rollout["dones"], dtype=torch.float32, device=self.device)
         nav_vals = torch.as_tensor(rollout["nav_vals"], dtype=torch.float32, device=self.device)
         det_vals = torch.as_tensor(rollout["det_vals"], dtype=torch.float32, device=self.device)
+        raw_masks = rollout.get("nav_masks")
+        nav_masks = (
+            torch.as_tensor(raw_masks, dtype=torch.bool, device=self.device)
+            if raw_masks is not None
+            else None
+        )
 
         T, N = rewards.shape
         with torch.no_grad():
@@ -251,7 +345,6 @@ class PPOAgent(BaseDRLAgent):
             rewards_tot = rewards + intr
             _, _, last_nv, _ = self.net(next_states[-1])
 
-        # GAE for navigation
         advs = torch.zeros_like(rewards)
         gae = torch.zeros(N, device=self.device)
         for t in reversed(range(T)):
@@ -263,40 +356,62 @@ class PPOAgent(BaseDRLAgent):
         nav_rets = advs + nav_vals
         nav_advs = (advs - advs.mean()) / (advs.std() + 1e-8)
 
-        # Contextual advantage for detection head (immediate det_reward - learned baseline)
         det_advs = det_rewards - det_vals
         det_advs = (det_advs - det_advs.mean()) / (det_advs.std() + 1e-8)
 
-        # Flatten [T*N, ...]
-        b_s = states.reshape(T * N, *states.shape[2:])
-        b_ns = next_states.reshape(T * N, *next_states.shape[2:])
-        b_na = nav_acts.reshape(T * N)
-        b_da = det_acts.reshape(T * N)
-        b_olp_n = old_nav_lp.reshape(T * N)
-        b_olp_d = old_det_lp.reshape(T * N)
-        b_nret = nav_rets.reshape(T * N)
-        b_nadv = nav_advs.reshape(T * N)
-        b_dret = det_rewards.reshape(T * N)
-        b_dadv = det_advs.reshape(T * N)
+        return {
+            "total": T * N,
+            "b_s": states.reshape(T * N, *states.shape[2:]),
+            "b_ns": next_states.reshape(T * N, *next_states.shape[2:]),
+            "b_na": nav_acts.reshape(T * N),
+            "b_da": det_acts.reshape(T * N),
+            "b_nret": nav_rets.reshape(T * N),
+            "b_nadv": nav_advs.reshape(T * N),
+            "b_dret": det_rewards.reshape(T * N),
+            "b_dadv": det_advs.reshape(T * N),
+            "b_nmask": nav_masks.reshape(T * N, 4) if nav_masks is not None else None,
+            "b_olp_n": (
+                torch.as_tensor(rollout["nav_lps"], dtype=torch.float32, device=self.device).reshape(T * N)
+                if "nav_lps" in rollout
+                else None
+            ),
+            "b_olp_d": (
+                torch.as_tensor(rollout["det_lps"], dtype=torch.float32, device=self.device).reshape(T * N)
+                if "det_lps" in rollout
+                else None
+            ),
+        }
 
-        total = T * N
+    def update_rollout(self, rollout: dict) -> Dict[str, float]:
+        """Update PPO on vectorized rollout tensor [T, N, ...] with masked navigation logits."""
+        self.net.train()
+        d = self._prepare_rollout(rollout)
+        total = d["total"]
         total_loss = 0.0
         steps = 0
         for _ in range(self.epochs):
             perm = torch.randperm(total, device=self.device)
             for i in range(0, total, self.batch_size):
                 idx = perm[i : i + self.batch_size]
-                nl, dl, nv, dv = self.net(b_s[idx])
+                nl, dl, nv, dv = self.net(d["b_s"][idx])
+                if d["b_nmask"] is not None:
+                    nl = nl.masked_fill(~d["b_nmask"][idx], -1e9)
 
                 n_dist = Categorical(logits=nl)
                 d_dist = Categorical(logits=dl)
-                n_ratio = torch.exp(n_dist.log_prob(b_na[idx]) - b_olp_n[idx])
-                d_ratio = torch.exp(d_dist.log_prob(b_da[idx]) - b_olp_d[idx])
+                n_ratio = torch.exp(n_dist.log_prob(d["b_na"][idx]) - d["b_olp_n"][idx])
+                d_ratio = torch.exp(d_dist.log_prob(d["b_da"][idx]) - d["b_olp_d"][idx])
 
-                n_pi = -torch.min(n_ratio * b_nadv[idx], torch.clamp(n_ratio, 1 - self.clip_range, 1 + self.clip_range) * b_nadv[idx]).mean()
-                d_pi = -torch.min(d_ratio * b_dadv[idx], torch.clamp(d_ratio, 1 - self.clip_range, 1 + self.clip_range) * b_dadv[idx]).mean()
+                n_pi = -torch.min(
+                    n_ratio * d["b_nadv"][idx],
+                    torch.clamp(n_ratio, 1 - self.clip_range, 1 + self.clip_range) * d["b_nadv"][idx],
+                ).mean()
+                d_pi = -torch.min(
+                    d_ratio * d["b_dadv"][idx],
+                    torch.clamp(d_ratio, 1 - self.clip_range, 1 + self.clip_range) * d["b_dadv"][idx],
+                ).mean()
 
-                v_loss = F.mse_loss(nv, b_nret[idx]) + F.mse_loss(dv, b_dret[idx])
+                v_loss = F.mse_loss(nv, d["b_nret"][idx]) + F.mse_loss(dv, d["b_dret"][idx])
                 ent = n_dist.entropy().mean() + d_dist.entropy().mean()
                 loss = n_pi + 2.0 * d_pi + self.value_coeff * v_loss - self.entropy_coeff * ent
 
@@ -307,28 +422,36 @@ class PPOAgent(BaseDRLAgent):
                 total_loss += float(loss.item())
                 steps += 1
 
-        icm_loss = self._update_icm(b_s[:512], b_na[:512], b_ns[:512])
+        icm_loss = self._update_icm(d["b_s"][:512], d["b_na"][:512], d["b_ns"][:512])
         return {"loss": total_loss / max(steps, 1), "icm_loss": icm_loss}
 
     @torch.no_grad()
-    def predict_fire_prob(self, states: torch.Tensor) -> torch.Tensor:
+    def predict_det_logits(self, states: torch.Tensor) -> torch.Tensor:
         self.net.eval()
         _, det_logits, _, _ = self.net(states)
-        return F.softmax(det_logits, dim=-1)[:, 1]
+        return det_logits
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        torch.save({"net": self.net.state_dict(), "icm": self.icm.state_dict() if self.icm else None}, path)
+        torch.save(
+            {
+                "net": self.net.state_dict(),
+                "icm": self.icm.state_dict() if self.icm else None,
+                "temperature": float(self.temperature),
+            },
+            path,
+        )
 
     def load(self, path: Path) -> None:
         ckpt = torch.load(path, map_location=self.device, weights_only=True)
         self.net.load_state_dict(ckpt["net"])
+        self.temperature = float(ckpt.get("temperature", 1.0))
         if self.icm is not None and ckpt.get("icm"):
             self.icm.load_state_dict(ckpt["icm"])
 
 
 class A3CAgent(PPOAgent):
-    """Synchronized Multi-Worker Advantage Actor-Critic sharing the factored architecture."""
+    """Synchronized Multi-Worker Advantage Actor-Critic sharing the dual-stream factored architecture."""
 
     name = "a3c"
 
@@ -337,59 +460,21 @@ class A3CAgent(PPOAgent):
 
     def update_rollout(self, rollout: dict) -> Dict[str, float]:
         self.net.train()
-        states = torch.as_tensor(rollout["states"], dtype=torch.float32, device=self.device)
-        next_states = torch.as_tensor(rollout["next_states"], dtype=torch.float32, device=self.device)
-        nav_acts = torch.as_tensor(rollout["nav_acts"], dtype=torch.long, device=self.device)
-        det_acts = torch.as_tensor(rollout["det_acts"], dtype=torch.long, device=self.device)
-        rewards = torch.as_tensor(rollout["rewards"], dtype=torch.float32, device=self.device)
-        det_rewards = torch.as_tensor(rollout["det_rewards"], dtype=torch.float32, device=self.device)
-        dones = torch.as_tensor(rollout["dones"], dtype=torch.float32, device=self.device)
-        nav_vals = torch.as_tensor(rollout["nav_vals"], dtype=torch.float32, device=self.device)
-        det_vals = torch.as_tensor(rollout["det_vals"], dtype=torch.float32, device=self.device)
-
-        T, N = rewards.shape
-        with torch.no_grad():
-            intr = self._compute_intrinsic_batch(
-                states.reshape(T * N, *states.shape[2:]),
-                nav_acts.reshape(T * N),
-                next_states.reshape(T * N, *next_states.shape[2:]),
-            ).reshape(T, N)
-            rewards_tot = rewards + intr
-            _, _, last_nv, _ = self.net(next_states[-1])
-
-        advs = torch.zeros_like(rewards)
-        gae = torch.zeros(N, device=self.device)
-        for t in reversed(range(T)):
-            nxt_v = last_nv if t == T - 1 else nav_vals[t + 1]
-            non_term = 1.0 - dones[t]
-            delta = rewards_tot[t] + self.gamma * nxt_v * non_term - nav_vals[t]
-            gae = delta + self.gamma * self.gae_lambda * non_term * gae
-            advs[t] = gae
-        nav_rets = advs + nav_vals
-        nav_advs = (advs - advs.mean()) / (advs.std() + 1e-8)
-        det_advs = (det_rewards - det_vals)
-        det_advs = (det_advs - det_advs.mean()) / (det_advs.std() + 1e-8)
-
-        b_s = states.reshape(T * N, *states.shape[2:])
-        b_ns = next_states.reshape(T * N, *next_states.shape[2:])
-        b_na = nav_acts.reshape(T * N)
-        b_da = det_acts.reshape(T * N)
-        b_nret = nav_rets.reshape(T * N)
-        b_nadv = nav_advs.reshape(T * N)
-        b_dret = det_rewards.reshape(T * N)
-        b_dadv = det_advs.reshape(T * N)
-
-        perm = torch.randperm(T * N, device=self.device)
+        d = self._prepare_rollout(rollout)
+        total = d["total"]
+        perm = torch.randperm(total, device=self.device)
         total_loss = 0.0
         steps = 0
-        for i in range(0, T * N, self.batch_size):
+        for i in range(0, total, self.batch_size):
             idx = perm[i : i + self.batch_size]
-            nl, dl, nv, dv = self.net(b_s[idx])
+            nl, dl, nv, dv = self.net(d["b_s"][idx])
+            if d["b_nmask"] is not None:
+                nl = nl.masked_fill(~d["b_nmask"][idx], -1e9)
             n_dist = Categorical(logits=nl)
             d_dist = Categorical(logits=dl)
-            n_pi = -(n_dist.log_prob(b_na[idx]) * b_nadv[idx]).mean()
-            d_pi = -(d_dist.log_prob(b_da[idx]) * b_dadv[idx]).mean()
-            v_loss = F.mse_loss(nv, b_nret[idx]) + F.mse_loss(dv, b_dret[idx])
+            n_pi = -(n_dist.log_prob(d["b_na"][idx]) * d["b_nadv"][idx]).mean()
+            d_pi = -(d_dist.log_prob(d["b_da"][idx]) * d["b_dadv"][idx]).mean()
+            v_loss = F.mse_loss(nv, d["b_nret"][idx]) + F.mse_loss(dv, d["b_dret"][idx])
             ent = n_dist.entropy().mean() + d_dist.entropy().mean()
             loss = n_pi + 2.0 * d_pi + self.value_coeff * v_loss - self.entropy_coeff * ent
 
@@ -400,7 +485,7 @@ class A3CAgent(PPOAgent):
             total_loss += float(loss.item())
             steps += 1
 
-        icm_loss = self._update_icm(b_s[:512], b_na[:512], b_ns[:512])
+        icm_loss = self._update_icm(d["b_s"][:512], d["b_na"][:512], d["b_ns"][:512])
         return {"loss": total_loss / max(steps, 1), "icm_loss": icm_loss}
 
 
@@ -443,7 +528,7 @@ class DiscreteSACAgent(BaseDRLAgent):
         self.log_alpha_det = torch.tensor([-2.0], requires_grad=True, device=self.device)
         self.alpha_opt = optim.Adam([self.log_alpha_nav, self.log_alpha_det], lr=lr)
 
-        self.replay = deque(maxlen=buffer_size)
+        self.replay = StratifiedReplayBuffer(buffer_size, pos_ratio=0.4)
 
     @torch.no_grad()
     def select_action_batch(
@@ -480,25 +565,22 @@ class DiscreteSACAgent(BaseDRLAgent):
 
     def store_batch(self, states, navs, dets, rewards, det_rewards, next_states, dones) -> None:
         for i in range(len(states)):
-            self.replay.append((
-                states[i], int(navs[i]), int(dets[i]), float(rewards[i]), float(det_rewards[i]), next_states[i], bool(dones[i])
-            ))
+            dr = float(det_rewards[i])
+            self.replay.append(
+                (states[i], int(navs[i]), int(dets[i]), float(rewards[i]), dr, next_states[i], bool(dones[i])),
+                is_priority=abs(dr) >= 0.45,
+            )
 
     def update(self, updates: int = 4) -> Dict[str, float]:
         if len(self.replay) < self.batch_size:
             return {}
+        self.policy.train()
+        self.q1.train()
+        self.q2.train()
         q_loss_val, pi_loss_val = 0.0, 0.0
         for _ in range(updates):
-            batch = random.sample(self.replay, self.batch_size)
-            states, navs, dets, rewards, det_rewards, next_states, dones = zip(*batch)
-
-            s_t = torch.as_tensor(np.array(states), dtype=torch.float32, device=self.device)
-            ns_t = torch.as_tensor(np.array(next_states), dtype=torch.float32, device=self.device)
-            na_t = torch.as_tensor(navs, dtype=torch.long, device=self.device)
-            da_t = torch.as_tensor(dets, dtype=torch.long, device=self.device)
-            r_t = torch.as_tensor(rewards, dtype=torch.float32, device=self.device)
-            dr_t = torch.as_tensor(det_rewards, dtype=torch.float32, device=self.device)
-            d_t = torch.as_tensor(dones, dtype=torch.float32, device=self.device)
+            batch = self.replay.sample(self.batch_size)
+            s_t, ns_t, na_t, da_t, r_t, dr_t, d_t = self._batch_to_tensors(batch)
 
             intr = self._compute_intrinsic_batch(s_t, na_t, ns_t)
             r_tot = r_t + intr
@@ -570,10 +652,10 @@ class DiscreteSACAgent(BaseDRLAgent):
         return {"loss": (q_loss_val + pi_loss_val) / max(updates, 1), "icm_loss": icm_loss}
 
     @torch.no_grad()
-    def predict_fire_prob(self, states: torch.Tensor) -> torch.Tensor:
+    def predict_det_logits(self, states: torch.Tensor) -> torch.Tensor:
         self.policy.eval()
         _, dl, _, _ = self.policy(states)
-        return F.softmax(dl, dim=-1)[:, 1]
+        return dl
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -583,6 +665,7 @@ class DiscreteSACAgent(BaseDRLAgent):
                 "q1": self.q1.state_dict(),
                 "q2": self.q2.state_dict(),
                 "icm": self.icm.state_dict() if self.icm else None,
+                "temperature": float(self.temperature),
             },
             path,
         )
@@ -594,6 +677,7 @@ class DiscreteSACAgent(BaseDRLAgent):
         self.q2.load_state_dict(ckpt["q2"])
         self.q1_tgt.load_state_dict(ckpt["q1"])
         self.q2_tgt.load_state_dict(ckpt["q2"])
+        self.temperature = float(ckpt.get("temperature", 1.0))
         if self.icm is not None and ckpt.get("icm"):
             self.icm.load_state_dict(ckpt["icm"])
 
@@ -628,7 +712,7 @@ class DuelingDoubleDQNAgent(BaseDRLAgent):
         self.tgt_net = FactoredDuelingQNet(in_channels, norm_type=self.norm_type, use_attention=self.use_attention).to(self.device)
         self.tgt_net.load_state_dict(self.q_net.state_dict())
         self.opt = optim.AdamW(self.q_net.parameters(), lr=lr)
-        self.replay = deque(maxlen=buffer_size)
+        self.replay = StratifiedReplayBuffer(buffer_size, pos_ratio=0.4)
 
     @torch.no_grad()
     def select_action_batch(
@@ -671,26 +755,21 @@ class DuelingDoubleDQNAgent(BaseDRLAgent):
 
     def store_batch(self, states, navs, dets, rewards, det_rewards, next_states, dones) -> None:
         for i in range(len(states)):
-            self.replay.append((
-                states[i], int(navs[i]), int(dets[i]), float(rewards[i]), float(det_rewards[i]), next_states[i], bool(dones[i])
-            ))
+            dr = float(det_rewards[i])
+            self.replay.append(
+                (states[i], int(navs[i]), int(dets[i]), float(rewards[i]), dr, next_states[i], bool(dones[i])),
+                is_priority=abs(dr) >= 0.45,
+            )
         self.epsilon = max(self.epsilon_end, self.epsilon * self.epsilon_decay)
 
     def update(self, updates: int = 4) -> Dict[str, float]:
         if len(self.replay) < self.batch_size:
             return {}
+        self.q_net.train()
         total_loss = 0.0
         for _ in range(updates):
-            batch = random.sample(self.replay, self.batch_size)
-            states, navs, dets, rewards, det_rewards, next_states, dones = zip(*batch)
-
-            s_t = torch.as_tensor(np.array(states), dtype=torch.float32, device=self.device)
-            ns_t = torch.as_tensor(np.array(next_states), dtype=torch.float32, device=self.device)
-            na_t = torch.as_tensor(navs, dtype=torch.long, device=self.device)
-            da_t = torch.as_tensor(dets, dtype=torch.long, device=self.device)
-            r_t = torch.as_tensor(rewards, dtype=torch.float32, device=self.device)
-            dr_t = torch.as_tensor(det_rewards, dtype=torch.float32, device=self.device)
-            d_t = torch.as_tensor(dones, dtype=torch.float32, device=self.device)
+            batch = self.replay.sample(self.batch_size)
+            s_t, ns_t, na_t, da_t, r_t, dr_t, d_t = self._batch_to_tensors(batch)
 
             intr = self._compute_intrinsic_batch(s_t, na_t, ns_t)
             r_tot = r_t + intr
@@ -720,19 +799,27 @@ class DuelingDoubleDQNAgent(BaseDRLAgent):
         return {"loss": total_loss / max(updates, 1), "epsilon": self.epsilon, "icm_loss": icm_loss}
 
     @torch.no_grad()
-    def predict_fire_prob(self, states: torch.Tensor) -> torch.Tensor:
+    def predict_det_logits(self, states: torch.Tensor) -> torch.Tensor:
         self.q_net.eval()
         _, qd = self.q_net(states)
-        return F.softmax(qd, dim=-1)[:, 1]
+        return qd
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        torch.save({"q_net": self.q_net.state_dict(), "icm": self.icm.state_dict() if self.icm else None}, path)
+        torch.save(
+            {
+                "q_net": self.q_net.state_dict(),
+                "icm": self.icm.state_dict() if self.icm else None,
+                "temperature": float(self.temperature),
+            },
+            path,
+        )
 
     def load(self, path: Path) -> None:
         ckpt = torch.load(path, map_location=self.device, weights_only=True)
         self.q_net.load_state_dict(ckpt["q_net"])
         self.tgt_net.load_state_dict(ckpt["q_net"])
+        self.temperature = float(ckpt.get("temperature", 1.0))
         if self.icm is not None and ckpt.get("icm"):
             self.icm.load_state_dict(ckpt["icm"])
 

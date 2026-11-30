@@ -97,6 +97,12 @@ def test_core_drl_agents_batch1_safe_and_unified_predict(algo: str):
     assert fire_probs.shape == (4,)
     assert torch.all((fire_probs >= 0.0) & (fire_probs <= 1.0))
 
+    # Dual-stream guarantee: altering patrol memory planes (24:27) must NOT alter fire detection probability
+    batch_alt = batch.clone()
+    batch_alt[:, -3:] = torch.rand_like(batch_alt[:, -3:])
+    fire_probs_alt = agent.predict_fire_prob(batch_alt)
+    assert torch.allclose(fire_probs, fire_probs_alt, atol=1e-5)
+
 
 def test_resunet_loss_tiled_inference_and_exporters(tmp_path: Path):
     c, h, w = 12, 96, 96
@@ -141,6 +147,7 @@ def test_fire_spread_simulator_and_api_health():
     assert "wind_direction_deg" in client.get("/api/v1/wind").json()
     assert client.get("/api/v1/firms").json()["type"] == "FeatureCollection"
     assert client.get("/api/v1/boundary").json()["type"] == "FeatureCollection"
+    assert "patrol_kpis" in client.get("/api/v1/patrol-kpis").json()
 
 
 def test_selective_training_resume_and_inference_only(tmp_path: Path, monkeypatch):
@@ -179,6 +186,8 @@ def test_selective_training_resume_and_inference_only(tmp_path: Path, monkeypatc
     )
     bench_models = {row["model"] for row in res2["benchmark"]}
     assert {"ResUNet", "PPO", "DQN"}.issubset(bench_models)
+    assert (tmp_path / "patrol_kpis.csv").exists()
+    assert any(row["model"] == "DQN" for row in res2["patrol_kpis"])
 
     # 3. Inference-only predict without retraining
     pred_res = run_prediction_pipeline(model_name="res_unet", use_synthetic=True, device="cpu")

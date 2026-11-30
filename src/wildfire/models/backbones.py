@@ -116,6 +116,30 @@ class SpatialEncoder(nn.Module):
         return self.proj(torch.cat([pooled, center_feat, raw_center], dim=-1))
 
 
+class PatrolMemoryEncoder(nn.Module):
+    """Compact encoder for the 3 dynamic UAV patrol memory planes (visited, predicted, budget)."""
+
+    def __init__(self, mem_channels: int = 3, out_dim: int = 48) -> None:
+        super().__init__()
+        self.conv = nn.Conv2d(mem_channels, 16, kernel_size=3, padding=1)
+        self.act = nn.SiLU()
+        self.pool = nn.AdaptiveAvgPool2d((3, 3))
+        self.proj = nn.Sequential(
+            nn.Linear(16 * 3 * 3 + mem_channels, out_dim),
+            nn.LayerNorm(out_dim),
+            nn.SiLU(),
+        )
+        self.out_dim = out_dim
+
+    def forward(self, mem_planes: torch.Tensor) -> torch.Tensor:
+        if mem_planes.dim() == 3:
+            mem_planes = mem_planes.unsqueeze(0)
+        cy, cx = mem_planes.shape[2] // 2, mem_planes.shape[3] // 2
+        center = mem_planes[:, :, cy, cx]
+        h = self.pool(self.act(self.conv(mem_planes))).flatten(1)
+        return self.proj(torch.cat([h, center], dim=-1))
+
+
 class CNNIntrinsicCuriosity(nn.Module):
     """Intrinsic Curiosity Module (ICM) operating on SpatialEncoder embeddings."""
 

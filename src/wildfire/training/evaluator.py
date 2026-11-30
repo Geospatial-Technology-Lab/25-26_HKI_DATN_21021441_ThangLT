@@ -109,3 +109,100 @@ def evaluate_all_models(
         with open(output_dir / "benchmark_summary.json", "w", encoding="utf-8") as f:
             json.dump(df.to_dict(orient="records"), f, indent=2)
     return df
+
+
+def evaluate_patrol_kpis(
+    test_patches: List[PatchSample],
+    models_bundle: Dict[str, dict],
+    obs_patch: int = 11,
+    max_steps: int = 100,
+    max_patches: int = 6,
+    device: str = "cpu",
+    seed: int = 42,
+    output_dir: Path | None = None,
+) -> pd.DataFrame:
+    """Benchmark sequential Active UAV Patrolling efficiency (Discovery Rate, Time-to-First-Fire, Coverage)."""
+    from wildfire.envs.active_patrol_env import ActiveWildfirePatrolEnv
+
+    fire_patches = sorted(
+        [p for p in test_patches if int((p.target > 0.5).sum()) >= 5],
+        key=lambda p: p.fire_ratio,
+        reverse=True,
+    )[:max_patches]
+    if not fire_patches:
+        return pd.DataFrame()
+
+    rng = np.random.default_rng(seed)
+    starts = []
+    for p in fire_patches:
+        fpts = np.argwhere((p.target > 0.5) & p.valid_mask)
+        fy, fx = fpts[len(fpts) // 2]
+        cand = (int(np.clip(fy + rng.integers(-6, 7), 0, p.target.shape[0] - 1)),
+                int(np.clip(fx + rng.integers(-6, 7), 0, p.target.shape[1] - 1)))
+        starts.append(cand if p.valid_mask[cand] else (int(fy), int(fx)))
+
+    drl_entries = [(name, entry) for name, entry in models_bundle.items() if "agent" in entry]
+    if not drl_entries:
+        return pd.DataFrame()
+
+    rows: List[dict] = []
+    for name, entry in drl_entries + [("RandomWalk", {})]:
+        disc_rates, first_steps, precs, coverages = [], [], [], []
+        for p, st_pos in zip(fire_patches, starts):
+            env = ActiveWildfirePatrolEnv(
+                feature_stack=p.features,
+                ground_truth=p.target,
+                valid_mask=p.valid_mask,
+                start_pos=st_pos,
+                obs_patch_size=obs_patch,
+                max_steps=max_steps,
+                seed=seed,
+            )
+            obs, info = env.reset()
+            nav_mask = info["nav_mask"]
+            first_hit = max_steps
+            total_fires = max(int(env.ground_truth.sum()), 1)
+
+            for step_idx in range(1, max_steps + 1):
+                if name == "RandomWalk":
+                    valid_dirs = np.where(nav_mask)[0]
+                    nav = int(rng.choice(valid_dirs)) if len(valid_dirs) else int(rng.integers(4))
+                    det = int(rng.random() < 0.15)
+                else:
+                    agent: BaseDRLAgent = entry["agent"]
+                    th = float(entry.get("threshold", 0.5))
+                    (nav, _), _, _ = agent.select_action(obs, deterministic=True, nav_mask=nav_mask)
+                    with torch.no_grad():
+                        obs_t = torch.from_numpy(obs).float().unsqueeze(0).to(device)
+                        det_p = float(agent.predict_fire_prob(obs_t)[0].item())
+                    det = int(det_p >= th)
+
+                prev_tp = env.tp
+                obs, _, term, trunc, info = env.step((nav, det))
+                nav_mask = info["nav_mask"]
+                if env.tp > prev_tp and first_hit == max_steps:
+                    first_hit = step_idx
+                if term or trunc:
+                    break
+
+            disc_rates.append(float(env.tp) / float(total_fires))
+            precs.append(float(env.tp) / max(float(env.tp + env.fp), 1.0))
+            first_steps.append(float(first_hit))
+            coverages.append(float(env.visited.sum()) / float(max_steps))
+
+        rows.append({
+            "model": name,
+            "episodes": len(fire_patches),
+            "discovery_rate": float(np.mean(disc_rates)),
+            "patrol_precision": float(np.mean(precs)),
+            "first_fire_step": float(np.mean(first_steps)),
+            "unique_coverage": float(np.mean(coverages)),
+        })
+
+    df_patrol = pd.DataFrame(rows).sort_values(by="discovery_rate", ascending=False).reset_index(drop=True)
+    if output_dir is not None and not df_patrol.empty:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        df_patrol.to_csv(output_dir / "patrol_kpis.csv", index=False)
+        with open(output_dir / "patrol_kpis.json", "w", encoding="utf-8") as f:
+            json.dump(df_patrol.to_dict(orient="records"), f, indent=2)
+    return df_patrol

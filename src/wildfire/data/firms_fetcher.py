@@ -116,7 +116,7 @@ def rasterize_firms_hotspots(
 
     xs, ys = transform("EPSG:4326", dst_crs, firms_df["longitude"].tolist(), firms_df["latitude"].tolist())
     for x_geo, y_geo in zip(xs, ys):
-        col, row = inv_transform * (x_geo, y_geo)
+        col, row = inv_transform @ (x_geo, y_geo)
         r_idx, c_idx = int(round(row)), int(round(col))
         if 0 <= r_idx < height and 0 <= c_idx < width:
             mask[r_idx, c_idx] = 1.0

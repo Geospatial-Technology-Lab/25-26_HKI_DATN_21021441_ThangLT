@@ -11,6 +11,7 @@ from wildfire.training.evaluator import (
     find_optimal_threshold,
     compute_binary_metrics,
     evaluate_all_models,
+    evaluate_patrol_kpis,
 )
 
 __all__ = [
@@ -22,4 +23,5 @@ __all__ = [
     "find_optimal_threshold",
     "compute_binary_metrics",
     "evaluate_all_models",
+    "evaluate_patrol_kpis",
 ]

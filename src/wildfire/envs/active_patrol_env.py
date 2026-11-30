@@ -107,6 +107,7 @@ class ActiveWildfirePatrolEnv(gym.Env):
         self.fn = 0
         self.tn = 0
         self._dist_map = np.ones((self.height, self.width), dtype=np.float32)
+        self._fire_hits_since_edt = 0
 
     def _update_unflagged_distance_map(self) -> None:
         remaining = self.ground_truth & (~self.evaluated)
@@ -183,6 +184,7 @@ class ActiveWildfirePatrolEnv(gym.Env):
         self.fp = 0
         self.fn = 0
         self.tn = 0
+        self._fire_hits_since_edt = 0
         self._update_unflagged_distance_map()
 
         valid_coords = np.argwhere(self.valid_mask)
@@ -224,26 +226,30 @@ class ActiveWildfirePatrolEnv(gym.Env):
         det_reward = 0.0
         nav_reward = -0.02
 
-        # 1. Pure RL Detection Reward on current cell (evaluated once per cell)
+        # 1. Pure RL Detection Reward on current cell (evaluated once per cell, well-conditioned scale)
         if not self.evaluated[y, x]:
             self.evaluated[y, x] = True
             if det == 1:
                 self.predictions[y, x] = True
                 if is_fire:
                     self.tp += 1
-                    det_reward = 4.0
-                    self._update_unflagged_distance_map()
+                    det_reward = 1.6
+                    self._fire_hits_since_edt += 1
                 else:
                     self.fp += 1
-                    det_reward = -1.25
+                    det_reward = -0.5
             else:
                 if is_fire:
                     self.fn += 1
-                    det_reward = -3.5
-                    self._update_unflagged_distance_map()
+                    det_reward = -1.4
+                    self._fire_hits_since_edt += 1
                 else:
                     self.tn += 1
-                    det_reward = 0.25
+                    det_reward = 0.1
+
+            if self._fire_hits_since_edt >= 4:
+                self._fire_hits_since_edt = 0
+                self._update_unflagged_distance_map()
 
         # 2. Navigation Reward (active fire-front pursuit + exploration)
         dy, dx = self.NAV_DELTAS[nav]
